@@ -21,7 +21,7 @@ excerpt, because those send a different request than the turn ended with.
   - `cake --output-format stream-json replay <uuid>`
   - `cake --resume <uuid> --reuse-last-request --output-format json`
   - `--output-schema` on a normal Cake run
-- Go 1.25 or newer to build.
+- Go 1.26 or newer to build.
 - A model/profile configured for Cake. Reuse uses the captured request's model
   configuration when `-model` is empty.
 
