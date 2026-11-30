@@ -25,6 +25,36 @@ excerpt, because those send a different request than the turn ended with.
 - A model/profile configured for Cake. Reuse uses the captured request's model
   configuration when `-model` is empty.
 
+## Install
+
+Prebuilt binaries are published on the
+[releases page](https://github.com/travisennis/cake-suggest/releases). Each `v*`
+release ships macOS and Linux archives for `amd64` and `arm64`, plus
+`checksums.txt`.
+
+```bash
+version=v0.1.0
+os=$(uname -s | tr '[:upper:]' '[:lower:]')
+arch=$(uname -m)
+[ "$arch" = x86_64 ] && arch=amd64
+[ "$arch" = aarch64 ] && arch=arm64
+base="https://github.com/travisennis/cake-suggest/releases/download/$version"
+archive="cake-suggest_${version#v}_${os}_${arch}.tar.gz"
+curl -fsSLO "$base/$archive"
+curl -fsSLO "$base/checksums.txt"
+grep -F "  $archive" checksums.txt | shasum -a 256 -c -   # macOS
+# Linux: grep -F "  $archive" checksums.txt | sha256sum -c -
+mkdir -p "$HOME/.local/bin"
+tar -xzf "$archive"
+install -m 755 cake-suggest "$HOME/.local/bin/cake-suggest"
+```
+
+With Go:
+
+```bash
+go install github.com/travisennis/cake-suggest/cmd/cake-suggest@v0.1.0
+```
+
 ## Contract
 
 cake-repl invokes exactly:
@@ -257,6 +287,7 @@ cake-suggest -version  # confirm the installed revision
 just test
 just test-race
 just ci             # fmt-check, vet, test, build, revision check
+just release-check  # goreleaser check and snapshot build (requires goreleaser)
 ```
 
 Tests use a fake Cake process for replay and request reuse. They require no real

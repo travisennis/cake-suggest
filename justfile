@@ -33,4 +33,8 @@ fmt-check:
 vet:
     go vet ./...
 
+release-check:
+    goreleaser check
+    goreleaser release --snapshot --clean --skip publish
+
 ci: fmt-check vet test build version-check
