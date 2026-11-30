@@ -286,7 +286,9 @@ just install        # go install ./cmd/cake-suggest
 cake-suggest -version  # confirm the installed revision
 just test
 just test-race
-just ci             # fmt-check, vet, test, build, revision check
+just lint           # pinned golangci-lint via go run
+just vuln           # pinned govulncheck via go run
+just ci             # fmt-check, vet, lint, test, vuln, build, revision check
 just release-check  # goreleaser check and snapshot build (requires goreleaser)
 ```
 

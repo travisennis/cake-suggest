@@ -194,7 +194,7 @@ func Reuse(ctx context.Context, options ReuseOptions) (string, Usage, error) {
 	if err != nil {
 		return "", Usage{}, fmt.Errorf("create temporary directory: %w", err)
 	}
-	defer os.RemoveAll(tempDir)
+	defer func() { _ = os.RemoveAll(tempDir) }()
 
 	schemaPath, err := writeOutputSchema(tempDir, options.OutputSchema)
 	if err != nil {

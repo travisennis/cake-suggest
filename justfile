@@ -1,5 +1,8 @@
 set positional-arguments
 
+golangci_lint_version := "v2.15.0"
+govulncheck_version := "v1.10.0"
+
 default:
     just --list
 
@@ -33,8 +36,14 @@ fmt-check:
 vet:
     go vet ./...
 
+lint:
+    go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@{{ golangci_lint_version }} run
+
+vuln:
+    go run golang.org/x/vuln/cmd/govulncheck@{{ govulncheck_version }} ./...
+
 release-check:
     goreleaser check
     goreleaser release --snapshot --clean --skip publish
 
-ci: fmt-check vet test build version-check
+ci: fmt-check vet lint test vuln build version-check

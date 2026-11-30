@@ -276,7 +276,7 @@ func loadReuseCapture(cacheDir, sessionID string) (*reuseCapture, error) {
 	if err != nil {
 		return nil, unavailableCapture("cannot open request capture: %v", err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	data, err := io.ReadAll(io.LimitReader(file, int64(maxCaptureBytes)+1))
 	if err != nil {
 		return nil, unavailableCapture("cannot read request capture: %v", err)
@@ -481,7 +481,6 @@ func NormalizeSuggestion(text string) (string, bool) {
 	for _, prefix := range []string{"suggestion:", "next prompt:", "next message:"} {
 		if strings.HasPrefix(lower, prefix) {
 			text = strings.TrimSpace(text[len(prefix):])
-			lower = strings.ToLower(text)
 			break
 		}
 	}
@@ -530,7 +529,7 @@ func logResult(options Options, result Result) {
 	if options.DebugLog == nil {
 		return
 	}
-	fmt.Fprintf(options.DebugLog,
+	_, _ = fmt.Fprintf(options.DebugLog,
 		"suggestion: session=%s mode=%s suggested=%t replay_ms=%d model_ms=%d tokens_in=%d tokens_out=%d cached_tokens=%d cache_write_tokens=%d\n",
 		options.SessionID,
 		result.Mode,
