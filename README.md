@@ -293,3 +293,7 @@ Cake binary and no model call.
   chain was removed 2026-11-24.
 - cake-repl ADR 028: the REPL-side trigger, apply, accept, dismiss, and
   provenance contract.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
