@@ -181,6 +181,29 @@ type ReuseOptions struct {
 	Instructions     string
 }
 
+// ResumeOptions describes one rebuilt, read-only completion used to recover
+// a stale request capture.
+type ResumeOptions struct {
+	Binary           string
+	DataDir          string
+	SessionID        string
+	WorkingDirectory string
+	Model            string
+	Profile          string
+	ReasoningEffort  string
+	OutputSchema     string
+	Instructions     string
+}
+
+// CaptureStaleError reports Cake's rejection of an exact request capture
+// because the session file changed after the capture was written. The caller
+// may recover from this once; it must not retry the same reuse.
+type CaptureStaleError struct {
+	Detail string
+}
+
+func (e *CaptureStaleError) Error() string { return e.Detail }
+
 // Reuse asks Cake to send the captured next-request body for one suggestion.
 //
 // --reuse-last-request implies --read-only, so this path does not pass that
@@ -190,22 +213,9 @@ type ReuseOptions struct {
 // unavailable; reuse bypasses project context, so the child then inherits
 // cake-suggest's directory.
 func Reuse(ctx context.Context, options ReuseOptions) (string, Usage, error) {
-	tempDir, err := os.MkdirTemp("", "cake-suggest-reuse-*")
-	if err != nil {
-		return "", Usage{}, fmt.Errorf("create temporary directory: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(tempDir) }()
-
-	schemaPath, err := writeOutputSchema(tempDir, options.OutputSchema)
-	if err != nil {
-		return "", Usage{}, err
-	}
-
 	args := []string{
 		"--resume", options.SessionID,
 		"--reuse-last-request",
-		"--output-format", "json",
-		"--output-schema", schemaPath,
 	}
 	if options.Model != "" {
 		args = append(args, "--model", options.Model)
@@ -213,17 +223,98 @@ func Reuse(ctx context.Context, options ReuseOptions) (string, Usage, error) {
 	if options.Profile != "" {
 		args = append(args, "--profile", options.Profile)
 	}
-	args = append(args, "-")
+	raw, usage, err := runSuggestionCompletion(ctx, suggestionCompletion{
+		binary:           options.Binary,
+		dataDir:          options.DataDir,
+		workingDirectory: options.WorkingDirectory,
+		outputSchema:     options.OutputSchema,
+		instructions:     options.Instructions,
+		label:            "request reuse",
+		args:             args,
+	})
+	if err != nil {
+		var failure *completionFailure
+		if errors.As(err, &failure) && failure.staleCapture() {
+			return "", usage, &CaptureStaleError{Detail: failure.Error()}
+		}
+		return "", usage, err
+	}
+	return raw, usage, nil
+}
 
-	cmd := exec.CommandContext(ctx, options.Binary, args...)
-	if options.WorkingDirectory != "" {
-		cmd.Dir = options.WorkingDirectory
+// Resume runs one rebuilt, read-only completion. It is used only after Cake
+// rejects an exact reuse as stale, so the session is rebuilt from its current
+// state, including any compaction checkpoint. --tool-choice none keeps the
+// call generation-only while preserving the normal tool schemas.
+func Resume(ctx context.Context, options ResumeOptions) (string, Usage, error) {
+	args := []string{
+		"--resume", options.SessionID,
+		"--read-only",
+		"--tool-choice", "none",
 	}
-	if options.DataDir != "" {
-		cmd.Env = environmentWith("CAKE_DATA_DIR", options.DataDir)
+	if options.Model != "" {
+		args = append(args, "--model", options.Model)
 	}
-	cmd.Stdin = strings.NewReader(options.Instructions)
-	return runCompletion(ctx, cmd, "request reuse")
+	if options.Profile != "" {
+		args = append(args, "--profile", options.Profile)
+	}
+	if options.ReasoningEffort != "" {
+		args = append(args, "--reasoning-effort", options.ReasoningEffort)
+	}
+	return runSuggestionCompletion(ctx, suggestionCompletion{
+		binary:           options.Binary,
+		dataDir:          options.DataDir,
+		workingDirectory: options.WorkingDirectory,
+		outputSchema:     options.OutputSchema,
+		instructions:     options.Instructions,
+		label:            "suggestion resume",
+		args:             args,
+	})
+}
+
+type suggestionCompletion struct {
+	binary           string
+	dataDir          string
+	workingDirectory string
+	outputSchema     string
+	instructions     string
+	label            string
+	args             []string
+}
+
+// runSuggestionCompletion adds the shared output contract and runs one Cake
+// completion.
+func runSuggestionCompletion(
+	ctx context.Context,
+	options suggestionCompletion,
+) (string, Usage, error) {
+	tempDir, err := os.MkdirTemp("", "cake-suggest-call-*")
+	if err != nil {
+		return "", Usage{}, fmt.Errorf("create temporary directory: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(tempDir) }()
+
+	schemaPath, err := writeOutputSchema(tempDir, options.outputSchema)
+	if err != nil {
+		return "", Usage{}, err
+	}
+
+	args := append([]string(nil), options.args...)
+	args = append(args,
+		"--output-format", "json",
+		"--output-schema", schemaPath,
+		"-",
+	)
+
+	cmd := exec.CommandContext(ctx, options.binary, args...)
+	if options.workingDirectory != "" {
+		cmd.Dir = options.workingDirectory
+	}
+	if options.dataDir != "" {
+		cmd.Env = environmentWith("CAKE_DATA_DIR", options.dataDir)
+	}
+	cmd.Stdin = strings.NewReader(options.instructions)
+	return runCompletion(ctx, cmd, options.label)
 }
 
 func writeOutputSchema(dir, schema string) (string, error) {
@@ -271,12 +362,39 @@ func runCompletion(ctx context.Context, cmd *exec.Cmd, label string) (string, Us
 	return strings.TrimSpace(*completion.Result), usage, nil
 }
 
+type completionFailure struct {
+	message  string
+	exitCode int
+	stderr   string
+	cause    error
+}
+
+func (e *completionFailure) Error() string { return e.message }
+
+func (e *completionFailure) Unwrap() error { return e.cause }
+
+// staleCapture reports the exact Cake input-error shape for a capture whose
+// session file length changed. Other input errors stay failures.
+func (e *completionFailure) staleCapture() bool {
+	return e.cause == nil && e.exitCode == 3 &&
+		strings.Contains(e.stderr, "request capture stale for session")
+}
+
 func completionError(ctx context.Context, label string, err error, stderr, stdout string) error {
+	failure := &completionFailure{exitCode: -1, stderr: strings.TrimSpace(stderr)}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		failure.exitCode = exitErr.ExitCode()
+	}
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return fmt.Errorf("%s timed out: %w", label, ctx.Err())
+		failure.message = fmt.Sprintf("%s timed out: %v", label, ctx.Err())
+		failure.cause = ctx.Err()
+		return failure
 	case ctx.Err() != nil:
-		return fmt.Errorf("%s canceled: %w", label, ctx.Err())
+		failure.message = fmt.Sprintf("%s canceled: %v", label, ctx.Err())
+		failure.cause = ctx.Err()
+		return failure
 	}
 	detail := strings.TrimSpace(stderr)
 	if detail == "" {
@@ -285,7 +403,8 @@ func completionError(ctx context.Context, label string, err error, stderr, stdou
 	if detail == "" {
 		detail = err.Error()
 	}
-	return fmt.Errorf("%s failed: %s", label, detail)
+	failure.message = fmt.Sprintf("%s failed: %s", label, detail)
+	return failure
 }
 
 // capBuffer keeps at most limit bytes and records whether more arrived. It

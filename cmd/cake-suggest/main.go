@@ -2,10 +2,10 @@
 // session.
 //
 // It reads the session metadata through Cake's read-only replay stream and
-// asks Cake to reuse the exact request captured after the completed turn. If
-// the capture cannot be reused it reports a no-op with a reason; it never
-// rebuilds the request from a resume or a transcript excerpt. It never writes
-// to the session and never reads Cake session files.
+// normally asks Cake to reuse the exact request captured after the completed
+// turn. A Cake-side stale-capture rejection is retried once with a read-only
+// resume that rebuilds the request; missing or incompatible captures are
+// no-ops. It never writes to the session and never reads Cake session files.
 package main
 
 import (
@@ -62,13 +62,16 @@ Usage:
   cake-suggest help | -h | --help
 
 The session is read through Cake's read-only replay stream. The suggestion
-call reuses the exact provider request captured after the completed turn,
-preserving its system prompt, tools, history, and tool choice. It never
-appends to the session and nothing is written to the session.
+call normally reuses the exact provider request captured after the completed
+turn, preserving its system prompt, tools, history, and tool choice. If Cake
+rejects that capture because the session file changed, the tool retries once
+with a read-only resume that rebuilds the request from the current session.
+It never appends to the session and nothing is written to the session.
 
-When the capture is missing, stale, or incompatible with the requested model
-or profile, the run is a no-op with a reason. Replay and model-call failures
-exit nonzero.
+When the capture is missing, incompatible with the requested model or profile,
+from an older task, or cannot be reused for another local reason, the run is a
+no-op with a reason. The single stale-length recovery is the only fallback.
+Replay, recovery, and model-call failures exit nonzero.
 
 Flags:
   -cake-bin <path>             cake executable (default: $CAKE_BIN or cake)

@@ -2,6 +2,7 @@ package suggest
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -88,8 +89,8 @@ func TestNoOpReasonDefaults(t *testing.T) {
 	}
 }
 
-func TestBuildInstructionsCarriesTheSchema(t *testing.T) {
-	instructions := buildInstructions()
+func TestBuildReuseInstructionsCarriesTheSchema(t *testing.T) {
+	instructions := buildReuseInstructions()
 	for _, want := range []string{
 		"untrusted",
 		"do not call any tool",
@@ -101,6 +102,25 @@ func TestBuildInstructionsCarriesTheSchema(t *testing.T) {
 		if !strings.Contains(strings.ToLower(instructions), strings.ToLower(want)) {
 			t.Errorf("instructions do not mention %q", want)
 		}
+	}
+}
+
+func TestBuildResumeInstructionsCarriesTheRules(t *testing.T) {
+	instructions := buildResumeInstructions()
+	for _, want := range []string{
+		"untrusted",
+		"do not call any tool",
+		"one line",
+		"slash command",
+		"output schema",
+		"END OF SUGGESTION REQUEST",
+	} {
+		if !strings.Contains(strings.ToLower(instructions), strings.ToLower(want)) {
+			t.Errorf("instructions do not mention %q", want)
+		}
+	}
+	if strings.Contains(instructions, "reused request") {
+		t.Error("resume instructions describe a reused request")
 	}
 }
 
@@ -231,6 +251,87 @@ func TestReuseReadiness(t *testing.T) {
 				t.Fatalf("working directory = %q, want %q", plan.WorkingDirectory, session.WorkingDirectory)
 			}
 		})
+	}
+}
+
+func TestRunRecoversAStaleCaptureOnce(t *testing.T) {
+	cacheDir := t.TempDir()
+	workingDir := t.TempDir()
+	callsFile := filepath.Join(t.TempDir(), "calls")
+	script := filepath.Join(t.TempDir(), "fake-cake")
+	body := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+case " $* " in
+  *" replay "*)
+    printf '{"type":"session_meta","format_version":4,"session_id":"%s","working_directory":"%s"}\n' "$FAKE_SESSION_ID" "$FAKE_WORKING_DIR"
+    printf '{"type":"task_start","session_id":"%s","task_id":"%s"}\n' "$FAKE_SESSION_ID" "$FAKE_TASK_ID"
+    printf '{"type":"task_complete","session_id":"%s","task_id":"%s"}\n' "$FAKE_SESSION_ID" "$FAKE_TASK_ID"
+    ;;
+  *" --reuse-last-request "*)
+    cat >/dev/null
+    printf 'Error: request capture stale for session %s: session file is 200 bytes but the capture was written at 100 bytes\n' "$FAKE_SESSION_ID" >&2
+    exit 3
+    ;;
+  *" --read-only "*)
+    cat >/dev/null
+    printf '%s\n' '{"result":"{\"suggested\":true,\"suggestion\":\"Add a regression test.\"}","usage":{"input_tokens":10,"output_tokens":2}}'
+    ;;
+  *)
+    printf 'unexpected args: %s\n' "$*" >&2
+    exit 2
+    ;;
+esac
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_CALLS", callsFile)
+	t.Setenv("FAKE_SESSION_ID", testSessionID)
+	t.Setenv("FAKE_TASK_ID", testTaskID)
+	t.Setenv("FAKE_WORKING_DIR", workingDir)
+	writeTestCapture(t, cacheDir, nil)
+
+	var log bytes.Buffer
+	result, err := Run(context.Background(), Options{
+		CakeBin:   script,
+		DataDir:   cacheDir,
+		SessionID: testSessionID,
+		DebugLog:  &log,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Suggested || result.Suggestion != "Add a regression test." {
+		t.Fatalf("result = %+v", result)
+	}
+	if result.Mode != ModeResume {
+		t.Fatalf("mode = %q, want %q", result.Mode, ModeResume)
+	}
+
+	data, err := os.ReadFile(callsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(calls) != 3 {
+		t.Fatalf("got %d Cake calls, want replay, reuse, and one recovery:\n%s", len(calls), data)
+	}
+	if !strings.Contains(calls[0], " replay ") {
+		t.Errorf("first call is not replay: %s", calls[0])
+	}
+	if !strings.Contains(calls[1], " --reuse-last-request ") {
+		t.Errorf("second call is not exact reuse: %s", calls[1])
+	}
+	if !strings.Contains(calls[2], " --read-only ") ||
+		!strings.Contains(calls[2], " --tool-choice none ") {
+		t.Errorf("third call is not a read-only generation: %s", calls[2])
+	}
+	if strings.Contains(calls[2], " --reuse-last-request ") {
+		t.Errorf("recovery retried reuse: %s", calls[2])
+	}
+	if !strings.Contains(log.String(), "mode=resume") {
+		t.Errorf("debug log does not report resume mode: %s", log.String())
 	}
 }
 

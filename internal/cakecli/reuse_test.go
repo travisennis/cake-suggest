@@ -4,6 +4,7 @@ package cakecli
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,6 +116,138 @@ func TestReuseReportsACakeFailure(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "request reuse failed: capture stale") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestReuseClassifiesAStaleCapture(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-cake")
+	body := "#!/bin/sh\nprintf 'Error: request capture stale for session 01234567-89ab-4cde-8f01-23456789abcd: session file is 200 bytes but the capture was written at 100 bytes\\n' >&2\nexit 3\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := Reuse(context.Background(), ReuseOptions{
+		Binary:       script,
+		SessionID:    "01234567-89ab-4cde-8f01-23456789abcd",
+		OutputSchema: `{"type":"object"}`,
+		Instructions: "instructions",
+	})
+	var stale *CaptureStaleError
+	if !errors.As(err, &stale) {
+		t.Fatalf("err = %v, want CaptureStaleError", err)
+	}
+	if !strings.Contains(err.Error(), "request capture stale") {
+		t.Fatalf("err = %v, want the stale diagnostic", err)
+	}
+}
+
+func TestReuseDoesNotClassifyOtherInputErrors(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-cake")
+	body := "#!/bin/sh\nprintf 'Error: request capture incompatible for session 01234567-89ab-4cde-8f01-23456789abcd: provider identity changed\\n' >&2\nexit 3\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := Reuse(context.Background(), ReuseOptions{
+		Binary:       script,
+		SessionID:    "01234567-89ab-4cde-8f01-23456789abcd",
+		OutputSchema: `{"type":"object"}`,
+		Instructions: "instructions",
+	})
+	var stale *CaptureStaleError
+	if errors.As(err, &stale) {
+		t.Fatalf("err = %v, want a non-stale failure", err)
+	}
+	if err == nil || !strings.Contains(err.Error(), "request reuse failed") {
+		t.Fatalf("err = %v, want the reuse failure", err)
+	}
+}
+
+func TestResumeRunsAReadOnlyGeneration(t *testing.T) {
+	temp := t.TempDir()
+	argsFile := filepath.Join(temp, "args")
+	stdinFile := filepath.Join(temp, "stdin")
+	schemaFile := filepath.Join(temp, "schema")
+	cwdFile := filepath.Join(temp, "cwd")
+	dataDirFile := filepath.Join(temp, "data-dir")
+	script := filepath.Join(temp, "fake-cake")
+	body := `#!/bin/sh
+set -eu
+want_schema=0
+printf '%s\n' "$@" > "$FAKE_ARGS_FILE"
+cat > "$FAKE_STDIN_FILE"
+pwd > "$FAKE_CWD_FILE"
+printf '%s' "$CAKE_DATA_DIR" > "$FAKE_DATA_DIR_FILE"
+for arg in "$@"; do
+  if [ "$want_schema" = 1 ]; then
+    cat "$arg" > "$FAKE_SCHEMA_FILE"
+    want_schema=0
+  elif [ "$arg" = "--output-schema" ]; then
+    want_schema=1
+  fi
+done
+printf '%s\n' '{"result":"{\"suggested\":true,\"suggestion\":\"Add a test.\"}","usage":{"input_tokens":500,"output_tokens":50}}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_ARGS_FILE", argsFile)
+	t.Setenv("FAKE_STDIN_FILE", stdinFile)
+	t.Setenv("FAKE_SCHEMA_FILE", schemaFile)
+	t.Setenv("FAKE_CWD_FILE", cwdFile)
+	t.Setenv("FAKE_DATA_DIR_FILE", dataDirFile)
+
+	workingDir := t.TempDir()
+	result, _, err := Resume(context.Background(), ResumeOptions{
+		Binary:           script,
+		DataDir:          "/tmp/cake-data",
+		SessionID:        "01234567-89ab-4cde-8f01-23456789abcd",
+		WorkingDirectory: workingDir,
+		Model:            "test-config",
+		Profile:          "concise",
+		ReasoningEffort:  "high",
+		OutputSchema:     `{"type":"object"}`,
+		Instructions:     "suggestion instructions",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result, "Add a test.") {
+		t.Fatalf("result = %q", result)
+	}
+
+	args := readTestFile(t, argsFile)
+	for _, want := range []string{
+		"--resume\n01234567-89ab-4cde-8f01-23456789abcd",
+		"--read-only",
+		"--tool-choice\nnone",
+		"--output-format\njson",
+		"--output-schema",
+		"--model\ntest-config",
+		"--profile\nconcise",
+		"--reasoning-effort\nhigh",
+		"\n-",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("args do not contain %q:\n%s", want, args)
+		}
+	}
+	for _, forbidden := range []string{
+		"--reuse-last-request", "--no-session", "--no-tools", "--no-skills", "--system-prompt",
+	} {
+		if strings.Contains(args, forbidden) {
+			t.Errorf("args must not contain %q:\n%s", forbidden, args)
+		}
+	}
+	if got := readTestFile(t, stdinFile); got != "suggestion instructions" {
+		t.Fatalf("stdin = %q", got)
+	}
+	if got := readTestFile(t, schemaFile); got != `{"type":"object"}` {
+		t.Fatalf("schema = %q", got)
+	}
+	if got := strings.TrimSpace(readTestFile(t, cwdFile)); !sameTestPath(t, got, workingDir) {
+		t.Fatalf("cwd = %q, want %q", got, workingDir)
+	}
+	if got := readTestFile(t, dataDirFile); got != "/tmp/cake-data" {
+		t.Fatalf("CAKE_DATA_DIR = %q", got)
 	}
 }
 

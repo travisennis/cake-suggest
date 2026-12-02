@@ -2,24 +2,30 @@
 
 An external prompt suggester for [Cake](https://github.com/travisennis/cake)
 sessions. It reads the session metadata through Cake's read-only replay stream
-and asks Cake to reuse the exact provider request captured after the completed
-turn. It returns one JSON document, never writes to the session, and never
-reads Cake session files.
+and normally asks Cake to reuse the exact provider request captured after the
+completed turn. If Cake rejects that capture because the session file changed
+(for example, a compaction checkpoint was appended), it retries once with a
+read-only resume that rebuilds the request from the current session. It returns
+one JSON document, never writes to the session, and never reads Cake session
+files.
 
 This is the suggester side of the contract defined by cake-repl ADR 028
 ("Offer after-turn prompt suggestions from an external suggester"). cake-repl
 runs it after a completed turn and shows a usable suggestion as ghost text in
 the composer.
 
-Reuse is the only suggestion path. A capture that cannot be reused produces a
-no-op with a reason; it does not fall back to a rebuilt resume or a transcript
-excerpt, because those send a different request than the turn ended with.
+Exact reuse is the normal path. A missing or incompatible capture produces a
+no-op with a reason. A stale capture from Cake's revalidation is the one
+exception: it is retried once with a rebuilt read-only request so the user
+still gets a suggestion. There is no transcript excerpt, tool-less fallback, or
+second retry.
 
 ## Requirements
 
 - A Cake build that supports:
   - `cake --output-format stream-json replay <uuid>`
   - `cake --resume <uuid> --reuse-last-request --output-format json`
+  - `cake --resume <uuid> --read-only --tool-choice none --output-format json`
   - `--output-schema` on a normal Cake run
 - Go 1.26 or newer to build.
 - A model/profile configured for Cake. Reuse uses the captured request's model
@@ -120,9 +126,23 @@ stderr.
    lock and does not read the current project prompt.
 
    Cake revalidates the exact session file length, current provider identity,
-   and profile before sending. A capture that passed the local preflight but
-   fails that revalidation is a nonzero failure, not a no-op.
-4. **Validate the one document.** The model must return
+   and profile before sending. If the session file length changed after the
+   capture was written, Cake exits `3` with `request capture stale`.
+4. **Recover one stale capture.** Only that stale rejection triggers a retry,
+   and only once:
+
+   ```sh
+   cake --resume <uuid> --read-only --tool-choice none \
+     --output-format json --output-schema <temp> [-model ...] [-profile ...] -
+   ```
+
+   This rebuilds the request from the current session, including any
+   compaction checkpoint, so the suggestion still reflects the session the
+   user is in. `--tool-choice none` keeps the call generation-only. A recovery
+   failure is final; the reuse attempt is not repeated. Missing or
+   incompatible captures, model/profile mismatches, and a non-empty
+   `-reasoning-effort` remain no-ops.
+5. **Validate the one document.** The model must return
    `{"suggested":boolean,"suggestion":string,"reason":string}`. A missing
    `suggested`, an empty suggestion when `suggested` is true, or malformed JSON
    is a failure. The suggestion is reported with the requested session id.
@@ -133,7 +153,8 @@ The run is a no-op without a model call when:
 
 - the capture is missing (`capture_unavailable`);
 - the capture is from an older task than the session's latest task
-  (`capture_stale`);
+  (`capture_stale`); a length-only stale rejection from Cake is recovered
+  instead (see step 4);
 - the capture version, backend, body integrity, model configuration, or
   profile is unusable (`capture_incompatible`);
 - `-model` names a different `[[models]]` entry than the capture;
@@ -151,11 +172,14 @@ The run is a no-op without a model call when:
   from the current invocation. The captured body already contains the request
   the completed turn ended with, so reusing it preserves the provider prefix
   and gives prompt caching its best chance without changing the session.
-- **One path, not a fallback chain.** A read-only resume or a bounded excerpt
-  answers a different question with a request the provider has never seen. Both
-  cost a full request and produce a worse suggestion, and a silent fallback
-  hides the fact that the capture is missing or stale. A no-op with a typed
-  reason is cheaper, clearer, and leaves one request shape to maintain.
+- **One normal path, one stale recovery.** Exact reuse is the only path that
+  preserves the captured prefix. A missing or incompatible capture stays a
+  no-op: a rebuilt request would answer a different question, cost a full
+  request, and hide the capture problem. A capture that passed every local
+  check and was rejected by Cake only because the session length changed is
+  different: the exact request is already known to be unusable, and the user
+  asked for a suggestion rather than a warning. The single read-only resume
+  recovers that case without a fallback chain or retry loop.
 - **Preserve the captured tool choice.** Removing tools changes the request's
   tool schemas and prompt prefix. Reuse keeps the captured choice and rejects
   any returned tool call before dispatch.
@@ -310,11 +334,12 @@ Cake binary and no model call.
 - The tool-choice fix was validated 2026-11-23 with a normal `tool_choice: auto`
   seed: the first reuse preserved `auto` and sent 9,671 input tokens with 9,088
   cached; rewriting the same capture to `none` sent 6,521 with 0 cached.
-- Capture preflight failures (missing, stale, incompatible, model mismatch,
+- Capture preflight failures (missing, incompatible, model mismatch,
   non-empty reasoning effort) produce a no-op and do not invoke Cake's model
-  call. The 2026-11-24 reuse-only change is covered by `just ci`, `just
-  test-race`, and CLI tests that assert the no-op document, the reuse arguments,
-  and the absence of resume/excerpt flags.
+  call. Local task-id staleness remains a no-op. A Cake-side stale-length
+  rejection is retried exactly once with a read-only resume. Tests cover the
+  no-op document, the reuse arguments, the read-only recovery arguments, and
+  the one-recovery bound.
 
 ## Related
 
@@ -322,8 +347,9 @@ Cake binary and no model call.
   why replay and an isolated call exist. Historical; the isolated excerpt path
   was removed 2026-11-24.
 - [ADR 002](docs/adr/002-resume-read-only-for-suggestions.md): why the
-  read-only resume and excerpt fallback were chosen. Historical; the fallback
-  chain was removed 2026-11-24.
+  read-only resume and excerpt fallback were chosen. Historical; the general
+  fallback chain was removed 2026-11-24. A single stale-capture recovery
+  remains.
 - cake-repl ADR 028: the REPL-side trigger, apply, accept, dismiss, and
   provenance contract.
 

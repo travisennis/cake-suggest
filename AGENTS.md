@@ -12,7 +12,7 @@ an existing Cake session. It is the external suggester behind cake-repl's
   `cake --output-format stream-json replay <uuid>`. Never read Cake session
   JSONL files, parse Cake human output, or import Cake internals. Replay
   supplies the session id, working directory, and latest task id.
-- The only model path is exact request reuse:
+- The normal model path is exact request reuse:
   `--resume <uuid> --reuse-last-request --output-format json
   --output-schema <temp> [-model ...] [-profile ...] -`, with the suggestion
   instructions on stdin. Include the output schema in those instructions: a
@@ -21,25 +21,34 @@ an existing Cake session. It is the external suggester behind cake-repl's
   preserves the captured request's choice and rejects a returned tool call
   before dispatch. Do not pass `--system-prompt`, `--no-tools`, `--no-skills`,
   or `--no-session`; each hides the stored request or changes the prompt prefix.
-- There is no fallback path. Do not add a read-only resume, a transcript
-  excerpt, a tool-less call, or an isolated config root. When reuse cannot run,
-  return the documented no-op with a typed reason. The repo history and the
-  ADRs record why the fallback chain was removed (2026-11-24): a rebuilt
-  request answers a different question, costs a full request, and hides a
-  missing or stale capture.
+- One recovery is allowed: when Cake exits `3` with `request capture stale`
+  after an otherwise-ready capture, retry exactly once with
+  `--resume <uuid> --read-only --tool-choice none --output-format json
+  --output-schema <temp> [-model ...] [-profile ...] -`. Rebuild the
+  instructions for that run; Cake supplies its normal output-schema context.
+  Do not retry reuse, and do not fall back for a missing or incompatible
+  capture, a model/profile mismatch, or a non-empty `--reasoning-effort` (each
+  remains a typed no-op). No transcript excerpt, tool-less call, isolated
+  config root, or second retry. The 2026-11-24 rule still applies elsewhere: a
+  rebuilt request answers a different question and costs a full request. A
+  stale capture is the narrow case where Cake has already proved the exact
+  request no longer matches the session, and a best-effort suggestion is more
+  useful than the warning.
 - Preflight reuse from `<cache>/session-requests/<uuid>.json` using only that
   sidecar and the replay metadata. Verify the version, session id, body length
   and digest, backend, provider model configuration, profile, latest task id,
   and the backend's message array. Report `capture_unavailable`,
-  `capture_stale`, or `capture_incompatible` in the no-op reason. Never log or
-  forward the captured body from this tool. Cake still revalidates the exact
-  session length, current provider identity, and profile at call time.
-- Never append to a session, fork one, or run a normal resume. A suggestion is
-  read-only.
+  `capture_stale`, or `capture_incompatible` in the no-op reason. A local
+  `capture_stale` remains a no-op; only Cake's session-length rejection is
+  recovered. Never log or forward the captured body from this tool. Cake still
+  revalidates the exact session length, current provider identity, and profile
+  at call time.
+- Never append to a session or fork one. The only normal resume is the single
+  stale-capture recovery above; it must remain read-only and generation-only.
 - Never pass `--model` or `--profile` on the reuse path unless it matches the
   capture. Cake refuses to switch a session's model. Never pass
-  `--reasoning-effort`: Cake rejects request-shaping overrides on reuse, so a
-  non-empty value is a documented no-op.
+  `--reasoning-effort` on reuse; Cake rejects request-shaping overrides, so a
+  non-empty value is a documented no-op and never reaches the recovery.
 - The stdout contract is one JSON document:
   `{"suggested":bool,"suggestion":string,"session_id":string,"reason":string}`.
   Unknown fields must remain tolerable to cake-repl. A local precondition
