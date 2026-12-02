@@ -8,7 +8,7 @@ import (
 )
 
 // Binary is the cake-suggest binary version, overridden by release ldflags.
-var Binary = "0.1.0"
+var Binary = "0.1.1"
 
 // Text returns the version line followed by the embedded VCS revision and
 // commit time when the build carries them. A dirty worktree is marked

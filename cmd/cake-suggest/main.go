@@ -96,7 +96,7 @@ Exit codes:
   2  invalid usage
 
 Version output:
-  cake-suggest 0.1.0
+  cake-suggest 0.1.1
   revision <commit>
   time <commit-time>
 

@@ -7,8 +7,8 @@ import (
 )
 
 func TestBinaryDefault(t *testing.T) {
-	if Binary != "0.1.0" {
-		t.Errorf("Binary = %q, want %q", Binary, "0.1.0")
+	if Binary != "0.1.1" {
+		t.Errorf("Binary = %q, want %q", Binary, "0.1.1")
 	}
 }
 
@@ -21,23 +21,23 @@ func TestText(t *testing.T) {
 	}{
 		{
 			name:   "no build info",
-			binary: "0.1.0",
+			binary: "0.1.1",
 			info:   nil,
-			want:   "cake-suggest 0.1.0",
+			want:   "cake-suggest 0.1.1",
 		},
 		{
 			name:   "no VCS settings",
-			binary: "0.1.0",
+			binary: "0.1.1",
 			info:   &debug.BuildInfo{},
-			want:   "cake-suggest 0.1.0",
+			want:   "cake-suggest 0.1.1",
 		},
 		{
 			name:   "time without revision",
-			binary: "0.1.0",
+			binary: "0.1.1",
 			info: &debug.BuildInfo{Settings: []debug.BuildSetting{
 				{Key: "vcs.time", Value: "2026-10-28T14:14:30Z"},
 			}},
-			want: "cake-suggest 0.1.0",
+			want: "cake-suggest 0.1.1",
 		},
 		{
 			name:   "revision and time",
@@ -51,22 +51,22 @@ func TestText(t *testing.T) {
 		},
 		{
 			name:   "modified revision",
-			binary: "0.1.0",
+			binary: "0.1.1",
 			info: &debug.BuildInfo{Settings: []debug.BuildSetting{
 				{Key: "vcs.revision", Value: "abc123"},
 				{Key: "vcs.modified", Value: "true"},
 			}},
-			want: "cake-suggest 0.1.0\nrevision abc123 (modified)",
+			want: "cake-suggest 0.1.1\nrevision abc123 (modified)",
 		},
 		{
 			name:   "modified revision with time",
-			binary: "0.1.0",
+			binary: "0.1.1",
 			info: &debug.BuildInfo{Settings: []debug.BuildSetting{
 				{Key: "vcs.revision", Value: "abc123"},
 				{Key: "vcs.time", Value: "2026-10-28T14:14:30Z"},
 				{Key: "vcs.modified", Value: "true"},
 			}},
-			want: "cake-suggest 0.1.0\nrevision abc123 (modified)\ntime 2026-10-28T14:14:30Z",
+			want: "cake-suggest 0.1.1\nrevision abc123 (modified)\ntime 2026-10-28T14:14:30Z",
 		},
 	}
 

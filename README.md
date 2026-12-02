@@ -39,7 +39,7 @@ release ships macOS and Linux archives for `amd64` and `arm64`, plus
 `checksums.txt`.
 
 ```bash
-version=v0.1.0
+version=v0.1.1
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 arch=$(uname -m)
 [ "$arch" = x86_64 ] && arch=amd64
@@ -58,7 +58,7 @@ install -m 755 cake-suggest "$HOME/.local/bin/cake-suggest"
 With Go:
 
 ```bash
-go install github.com/travisennis/cake-suggest/cmd/cake-suggest@v0.1.0
+go install github.com/travisennis/cake-suggest/cmd/cake-suggest@v0.1.1
 ```
 
 ## Contract
@@ -226,7 +226,7 @@ default; a value that does not match the capture makes the run a no-op.
 binary version followed by the embedded VCS revision and commit time:
 
 ```text
-cake-suggest 0.1.0
+cake-suggest 0.1.1
 revision 92510da...
 time 2026-10-28T18:45:10Z
 ```

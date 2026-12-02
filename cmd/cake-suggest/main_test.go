@@ -643,7 +643,7 @@ func TestUsageAndVersion(t *testing.T) {
 	for _, arg := range []string{"version", "-version", "-V", "--version"} {
 		t.Run(arg, func(t *testing.T) {
 			code, stdout, stderr := captureOutput(t, func() int { return runCLI([]string{arg}) })
-			if code != 0 || !strings.HasPrefix(stdout, "cake-suggest 0.1.0") {
+			if code != 0 || !strings.HasPrefix(stdout, "cake-suggest 0.1.1") {
 				t.Fatalf("version: code=%d stdout=%q stderr=%q", code, stdout, stderr)
 			}
 			if stderr != "" {
