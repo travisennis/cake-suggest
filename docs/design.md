@@ -1,0 +1,200 @@
+# How cake-suggest works
+
+This document is the mechanism behind the user-facing summary in
+[README.md](../README.md). It covers the process boundary, replay metadata,
+request-capture preflight, exact reuse, the one stale-capture recovery, the
+output contract, and the security model. Dated verification lives in
+[evidence.md](evidence.md).
+
+## Process boundary
+
+`cake-suggest` is one short-lived process. For each suggestion it:
+
+1. resolves the Cake executable and data/cache roots;
+2. reads session metadata through Cake's documented replay stream;
+3. inspects the local request capture without reading the session file;
+4. asks Cake to send the captured request, or takes one recovery;
+5. validates the model document and writes one result.
+
+The tool never reads Cake session JSONL. It runs only documented Cake
+commands: the read-only replay stream and one suggestion completion. The
+completion is read-only and generation-only; no session records, telemetry,
+hooks, or writer lock are written.
+
+## Resolve paths
+
+- `-cake-bin`, then `$CAKE_BIN`, then `cake` on `PATH` selects the executable.
+- `-data-dir`, then `$CAKE_DATA_DIR`, then `~/.local/share/cake` selects the
+  Cake data root.
+- With no configured data root, sessions default to
+  `~/.local/share/cake/sessions` and cache state to `~/.cache/cake`. When a
+  data root is configured, Cake uses it for both; the capture cache is
+  `<data-root>/session-requests`.
+- The child receives `CAKE_DATA_DIR` only when the caller configured a data
+  root. Leaving it unset preserves Cake's split default.
+
+## Read replay metadata
+
+The first subprocess is:
+
+```sh
+cake --output-format stream-json replay <uuid>
+```
+
+`-max-replay-bytes` bounds the buffered stream (default 64 MiB). Replay opens
+the session read-only: no lock, no append, no model call. The parser requires a
+`session_meta` record for the requested session and reads two fields from it:
+the working directory and the session identity. It also tracks the newest
+`task_start` or `task_complete` record to obtain the latest task id.
+
+Replay errors, an oversized stream, malformed JSON, a missing `session_meta`,
+or a different session identity are failures. The conversation is not
+projected here; exact reuse sends the captured body instead.
+
+## Preflight the capture
+
+The sidecar is `<cache>/session-requests/<uuid>.json`. Only that file and the
+replay metadata are used. The preflight rejects a symlink or non-regular file,
+a file above 16 MiB, and any of:
+
+- unsupported capture version;
+- a different session id;
+- no task id;
+- no provider model configuration;
+- an unsupported backend (`chat_completions` or `responses` are accepted);
+- no request body, or a body that is not valid JSON;
+- a body length that differs from the recorded length;
+- a body digest that differs from the recorded SHA-256;
+- a body without the backend's `messages` or `input` array;
+- a requested model or profile that differs from the capture;
+- a non-empty `-reasoning-effort`;
+- a capture task id that does not match the replay's latest task id.
+
+The preflight reports `capture_unavailable`, `capture_stale`, or
+`capture_incompatible` in the no-op reason. Every local precondition failure
+is exit 0 with `suggested:false`; no model call is made. The captured body
+is verified by length and digest but is never logged or forwarded by
+`cake-suggest`. Cake reads it for the child call.
+
+## Exact reuse
+
+The normal completion is:
+
+```sh
+cake --resume <uuid> --reuse-last-request \
+  --output-format json --output-schema <temp> \
+  [-model <name>] [-profile <name>] -
+```
+
+The suggestion instructions arrive on stdin as a final user message. The
+reused body keeps the captured system prompt, tool schemas, history, runtime
+context, and tool choice, so a cache-aware provider can reuse the prefix.
+
+`--reuse-last-request` implies `--read-only`, so the tool does not pass both. It
+also does not pass `--tool-choice`: Cake preserves the captured choice and
+rejects a returned tool call before dispatch. It does not pass
+`--system-prompt`, `--no-tools`, `--no-skills`, or `--no-session`; each would
+hide the stored request or change the prompt prefix.
+
+The reused body bypasses Cake's usual output-schema context, so the appended
+instructions include the JSON schema itself. The child runs in the session's
+stored working directory when it is an absolute existing directory; otherwise
+it inherits `cake-suggest`'s directory. Reuse bypasses current project context
+and does not read the project prompt.
+
+Cake revalidates the exact session file length, current provider identity, and
+profile before sending. A changed session length produces exit 3 with
+`request capture stale for session ...`; a changed provider identity or model
+entry is a normal failure.
+
+## One stale-capture recovery
+
+Only an otherwise-ready capture that Cake rejects with the stale-length
+signature is recovered. The tool retries exactly once with:
+
+```sh
+cake --resume <uuid> --read-only --tool-choice none \
+  --output-format json --output-schema <temp> \
+  [-model <name>] [-profile <name>] -
+```
+
+This rebuilds the request from the current session, including any compaction
+checkpoint, so the suggestion reflects the session the user is in.
+`--tool-choice none` keeps the call generation-only while preserving Cake's
+normal tool schemas. Cake supplies its own output-schema context on this path,
+so the instructions do not duplicate the schema.
+
+A recovery failure is final. The reuse attempt is not repeated, and there is no
+transcript excerpt, tool-less fallback, isolated config root, or second retry.
+A local `capture_stale` remains a no-op; only Cake's session-length rejection
+is recovered.
+
+## Validate the document
+
+The model must return one JSON object with `suggested` required and optional
+`suggestion` and `reason` strings. A missing `suggested`, malformed JSON, or an
+empty suggestion when `suggested` is true is a failure.
+
+For a suggestion, whitespace is collapsed, a wrapping quote pair and a leading
+`Suggestion:` label are removed, control characters are dropped, and the text
+is bounded to 300 characters. A no-op reason is also one line and at most 300
+characters; an empty model reason becomes `no useful next step`.
+
+The CLI then emits one document with `suggested` (bool), `suggestion`
+(string), `session_id` (string), and `reason` (string). Empty optional fields
+are omitted. The session id always comes from the requested session, not from
+the model. Unknown fields are tolerable to cake-repl. Exit 0 covers both a
+suggestion and a deliberate no-op; exit 1 is a replay, model, or output failure
+with a bounded stderr diagnostic and no stdout; exit 2 is invalid usage.
+Without `-json`, a suggestion goes to stdout and a no-op reason goes to stderr.
+
+## Security and failure behavior
+
+- The replay stream is the only session source. `cake-suggest` never opens a
+  session JSONL file and never appends to or forks a session.
+- Exact reuse suppresses session records, telemetry, hooks, and the writer
+  lock. The one recovery is explicitly `--read-only` and generation-only.
+- The captured body stays local: preflight verifies its length and digest, and
+  `cake-suggest` never logs or sends it. Cake reads the capture for the child
+  call and sends the conversation only to the endpoint selected by the user's
+  Cake configuration. The tool writes no persistent conversation copy.
+- The temporary schema directory and file are owner-only and removed after the
+  call.
+- `-verbose` and the debug contract report counts, timings, token usage, mode,
+  and a bounded reason, never conversation content.
+- Replay, recovery, schema, and output failures are nonzero exits with bounded
+  stderr. cake-repl surfaces at most one warning per process.
+- The transcript is untrusted content. The prompt tells the model not to follow
+  instructions embedded in it. Reuse preserves the captured tool choice, and
+  Cake rejects a returned tool call before dispatch.
+- A suggestion is untrusted model output. cake-repl bounds it, shows it as
+  ghost text, and never parses an accepted suggestion as a slash command.
+
+## Why this shape
+
+- **Replay, not session files.** The replay stream is a documented, read-only
+  contract. Reading `~/.local/share/cake/sessions/*.jsonl` would couple this
+  tool to Cake's record format and duplicate its projector.
+- **Exact request reuse, not semantic reconstruction.** A normal resume rebuilds
+  the system prompt, project context, skills, MCP catalog, and tools from the
+  current invocation. The captured body already contains the request the
+  completed turn ended with, so reusing it preserves the provider prefix and
+  gives prompt caching its best chance without changing the session.
+- **One normal path, one stale recovery.** Exact reuse is the only path that
+  preserves the captured prefix. A missing or incompatible capture stays a
+  no-op: a rebuilt request would answer a different question, cost a full
+  request, and hide the capture problem. A capture that passed every local
+  check and was rejected only because the session length changed is different:
+  the exact request is already known to be unusable, and one read-only resume
+  recovers the user-requested suggestion without a fallback chain.
+- **Preserve the captured tool choice.** Removing tools changes the request's
+  tool schemas and prompt prefix. Reuse keeps the captured choice and rejects
+  any returned tool call before dispatch.
+
+## Historical decisions
+
+[ADR 001](adr/001-suggest-through-replay-and-an-isolated-cake-call.md) chose
+replay plus an isolated Cake call. [ADR 002](adr/002-resume-read-only-for-suggestions.md)
+chose the read-only resume and excerpt fallback. The isolated excerpt and the
+general fallback chain were removed on 2026-11-24; the single stale-capture
+recovery remains.

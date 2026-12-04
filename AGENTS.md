@@ -82,6 +82,9 @@ helper.
 
 ## Documentation
 
-Keep `README.md` and `cmd/cake-suggest/main.go` usage text in sync when the
-invocation, flags, output document, or boundary changes. Existing files under
-`docs/adr/` are historical; do not add decision records.
+`README.md` is the user-facing front door. Keep it in sync with the usage text
+in `cmd/cake-suggest/main.go` when the invocation, flags, output document, or
+boundary changes. `docs/design.md` owns the replay, request-capture preflight,
+reuse, recovery, and security mechanism. `docs/evidence.md` owns dated
+verification results. Existing files under `docs/adr/` are historical; do not
+add decision records.
