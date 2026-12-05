@@ -599,6 +599,7 @@ const suggestionRules = `- Write as the user, not as the assistant. Use a direct
 - Do not begin with "Now", "The", or a summary of the session. Do not produce a plan or a list.
 - Keep the suggestion on one line. Use no markdown, labels, surrounding quotes, or explanation.
 - Do not suggest a slash command.
+- Do not include session_id in the JSON document. Return only the fields defined by the output schema; cake-suggest adds the session id to its own output.
 - If the session gives no defensible next step, set suggested to false and give a short reason.`
 
 const suggestionPreamble = `cake-suggest: automated prompt-suggestion request.
@@ -642,7 +643,6 @@ func outputSchema() string {
 	return `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "additionalProperties": false,
   "required": ["suggested"],
   "properties": {
     "suggested": {"type": "boolean"},

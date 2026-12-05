@@ -65,6 +65,7 @@ func TestParseModelDocument(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "suggested", raw: `{"suggested":true,"suggestion":"Add a test."}`},
+		{name: "ignores session id", raw: `{"suggested":true,"suggestion":"Add a test.","session_id":"model-supplied"}`},
 		{name: "no-op", raw: `{"suggested":false,"reason":"nothing to do"}`},
 		{name: "missing field", raw: `{"suggestion":"Add a test."}`, wantErr: true},
 		{name: "invalid json", raw: `not json`, wantErr: true},
@@ -96,6 +97,7 @@ func TestBuildReuseInstructionsCarriesTheSchema(t *testing.T) {
 		"do not call any tool",
 		"one line",
 		"slash command",
+		"do not include session_id",
 		"$schema",
 		"END OF SUGGESTION REQUEST",
 	} {
@@ -112,6 +114,7 @@ func TestBuildResumeInstructionsCarriesTheRules(t *testing.T) {
 		"do not call any tool",
 		"one line",
 		"slash command",
+		"do not include session_id",
 		"output schema",
 		"END OF SUGGESTION REQUEST",
 	} {
@@ -366,6 +369,16 @@ func TestOutputSchemaIsValidJSON(t *testing.T) {
 	}
 	if schema["type"] != "object" {
 		t.Fatalf("schema type = %v, want object", schema["type"])
+	}
+}
+
+func TestOutputSchemaAllowsAdditionalFields(t *testing.T) {
+	var schema map[string]any
+	if err := json.Unmarshal([]byte(outputSchema()), &schema); err != nil {
+		t.Fatalf("output schema is invalid JSON: %v", err)
+	}
+	if schema["additionalProperties"] == false {
+		t.Fatal("output schema must allow additional fields")
 	}
 }
 
