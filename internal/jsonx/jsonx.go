@@ -7,6 +7,7 @@ package jsonx
 import (
 	"bytes"
 	"encoding/binary"
+	"math/bits"
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
@@ -15,7 +16,8 @@ import (
 const (
 	lo = 0x0101010101010101
 	hi = 0x8080808080808080
-	// maxDepth mirrors encoding/json's nesting limit.
+	// maxDepth mirrors encoding/json's nesting limit. depth counts containers
+	// already open, so callers inside manually parsed objects pass depth 1.
 	maxDepth = 10000
 )
 
@@ -37,56 +39,58 @@ func SkipSpace(b []byte, i int) int {
 }
 
 // ScanString validates the JSON string that starts at b[i] (which must be a
-// double quote) and returns the index just past its closing quote.
+// double quote) and returns the index just past its closing quote. The scan
+// advances monotonically, so escape-heavy strings stay linear.
 func ScanString(b []byte, i int) (int, bool) {
 	if i >= len(b) || b[i] != '"' {
 		return i, false
 	}
 	i++
 	for {
-		j := bytes.IndexByte(b[i:], '"')
-		if j < 0 {
-			return i, false
-		}
-		end := i + j
-		k := i
-		for ; k+8 <= end; k += 8 {
-			w := binary.LittleEndian.Uint64(b[k:])
+		for i+8 <= len(b) {
+			w := binary.LittleEndian.Uint64(b[i:])
 			ctrl := (w - lo*0x20) & ^w & hi
 			x := w ^ (lo * '\\')
 			bs := (x - lo) & ^x & hi
-			if ctrl|bs != 0 {
-				break
+			q := w ^ (lo * '"')
+			quote := (q - lo) & ^q & hi
+			mask := ctrl | bs | quote
+			if mask == 0 {
+				i += 8
+				continue
 			}
+			i += bits.TrailingZeros64(mask) >> 3
+			break
 		}
-		for ; k < end; k++ {
-			c := b[k]
-			if c == '\\' {
-				i = k + 1
-				if i >= len(b) {
+		if i >= len(b) {
+			return i, false
+		}
+		switch c := b[i]; {
+		case c == '"':
+			return i + 1, true
+		case c == '\\':
+			i++
+			if i >= len(b) {
+				return i, false
+			}
+			switch b[i] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				i++
+			case 'u':
+				if i+4 >= len(b) ||
+					!isHex(b[i+1]) || !isHex(b[i+2]) ||
+					!isHex(b[i+3]) || !isHex(b[i+4]) {
 					return i, false
 				}
-				switch b[i] {
-				case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
-					i++
-				case 'u':
-					if i+4 >= len(b) ||
-						!isHex(b[i+1]) || !isHex(b[i+2]) ||
-						!isHex(b[i+3]) || !isHex(b[i+4]) {
-						return i, false
-					}
-					i += 5
-				default:
-					return i, false
-				}
-				goto next
+				i += 5
+			default:
+				return i, false
 			}
-			if c < 0x20 {
-				return k, false
-			}
+		case c < 0x20:
+			return i, false
+		default:
+			i++
 		}
-		return end + 1, true
-	next:
 	}
 }
 
@@ -112,8 +116,10 @@ func ScanSimpleString(b []byte, i int) (contentStart, contentEnd, end int, ok bo
 
 // SkipValue validates the JSON value starting at b[i] and returns the index
 // just past it. b[i] must be the first byte of the value, not whitespace.
-func SkipValue(b []byte, i int) (int, bool) {
-	return skipValue(b, i, 0)
+// depth is the number of enclosing arrays or objects already open at the call
+// site (0 for a top-level value).
+func SkipValue(b []byte, i, depth int) (int, bool) {
+	return skipValue(b, i, depth)
 }
 
 func skipValue(b []byte, i, depth int) (int, bool) {

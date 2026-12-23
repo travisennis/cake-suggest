@@ -1,6 +1,7 @@
 package suggest
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -53,5 +54,54 @@ func TestReuseReadinessAcceptsAnEmptyCaptureProfile(t *testing.T) {
 	var failure *captureFailure
 	if !errors.As(err, &failure) || failure.kind != captureIncompatible {
 		t.Fatalf("err = %v, want capture_incompatible", err)
+	}
+}
+
+func TestCaptureScanNestingDepth(t *testing.T) {
+	tests := []struct {
+		name   string
+		prefix string
+		suffix string
+		nested int
+		valid  bool
+	}{
+		{"capture field", `{"extra":`, `}`, 9999, true},
+		{"capture field too deep", `{"extra":`, `}`, 10000, false},
+		{"provider field", `{"provider_identity":{"extra":`, `}}`, 9998, true},
+		{"provider field too deep", `{"provider_identity":{"extra":`, `}}`, 9999, false},
+	}
+	for _, test := range tests {
+		data := []byte(test.prefix + strings.Repeat("[", test.nested) + "1" +
+			strings.Repeat("]", test.nested) + test.suffix)
+		if got := json.Valid(data); got != test.valid {
+			t.Fatalf("%s: json.Valid = %v, want %v", test.name, got, test.valid)
+		}
+		if _, _, fast := scanCapture(data); fast != test.valid {
+			t.Errorf("%s: scanCapture fast = %v, want %v", test.name, fast, test.valid)
+		}
+	}
+}
+
+func TestValidateBodyJSONNestingDepth(t *testing.T) {
+	for _, test := range []struct {
+		nested int
+		valid  bool
+	}{
+		{9999, true},
+		{10000, false},
+	} {
+		body := []byte(`{"messages":` + strings.Repeat("[", test.nested) + "1" +
+			strings.Repeat("]", test.nested) + `}`)
+		if got := json.Valid(body); got != test.valid {
+			t.Fatalf("json.Valid for %d nested arrays = %v, want %v", test.nested, got, test.valid)
+		}
+		reason, ok := validateBodyJSON(body, "chat_completions")
+		if test.valid {
+			if !ok || reason != "" {
+				t.Fatalf("validateBodyJSON(%d) = (%q, %v), want empty reason and true", test.nested, reason, ok)
+			}
+		} else if ok {
+			t.Fatalf("validateBodyJSON accepted excess nesting %d", test.nested)
+		}
 	}
 }

@@ -86,3 +86,28 @@ func TestParseTrimsAndNumbersLines(t *testing.T) {
 		t.Fatalf("err = %v, want a line 4 diagnostic", err)
 	}
 }
+
+func TestScanRecordNestingDepth(t *testing.T) {
+	prefix := `{"type":"session_meta","session_id":"x","extra":`
+	for _, test := range []struct {
+		nested int
+		valid  bool
+	}{
+		{9999, true},
+		{10000, false},
+	} {
+		line := []byte(prefix + strings.Repeat("[", test.nested) + "1" +
+			strings.Repeat("]", test.nested) + "}")
+		if got := json.Valid(line); got != test.valid {
+			t.Fatalf("json.Valid for %d nested arrays = %v, want %v", test.nested, got, test.valid)
+		}
+		got, fast := scanRecord(line)
+		if test.valid {
+			if !fast || got.Type != "session_meta" || got.SessionID != "x" {
+				t.Fatalf("scanRecord rejected valid nesting %d: got=%+v fast=%v", test.nested, got, fast)
+			}
+		} else if fast {
+			t.Fatalf("scanRecord accepted excess nesting %d on the fast path", test.nested)
+		}
+	}
+}

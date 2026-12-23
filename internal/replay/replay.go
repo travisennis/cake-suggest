@@ -210,7 +210,7 @@ func scanRecord(b []byte) (record, bool) {
 				return record{}, false
 			}
 		default:
-			i, ok = jsonx.SkipValue(b, i)
+			i, ok = jsonx.SkipValue(b, i, 1)
 			if !ok {
 				return record{}, false
 			}

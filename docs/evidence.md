@@ -14,6 +14,13 @@ a fake Cake process and require no real Cake binary or model call.
   1 MiB capture preflight from 2.68 ms / 8.59 MB to 0.67 ms / 2.11 MB (4.0x),
   and the 8 KiB stderr tail from 1.37 ms / 18.9 MB to 18.5 µs / 16 KiB (74x).
   `just ci`, `just test-race`, and `GOTOOLCHAIN=go1.26.0 go test ./...` pass.
+- 2026-12-23 review fix verification: on the same Apple M5 with Go 1.27.5,
+  `BenchmarkScanStringEscaped` (1 MiB of escaped newlines) fell from 2.55 s to
+  ~0.8 ms with 0 allocations, and the escape-heavy 1 MiB capture preflight
+  benchmark completes in ~6 ms. Nesting-depth boundary tests in `jsonx`,
+  `replay`, and `suggest` match `encoding/json` (10,000 containers at top
+  level; 9,999 inside a manually parsed object). `just ci`, `just test-race`,
+  and `GOTOOLCHAIN=go1.26.0 go test ./...` pass.
 - `just ci` and `go test -race ./...` pass. `just ci` covers `gofmt`, `go vet`,
   the pinned linter, tests, the pinned vulnerability check, a build, and the
   revision assertion. The revision assertion covers present and dirty build

@@ -1,8 +1,10 @@
 package jsonx
 
 import (
+	"bytes"
 	"encoding/json"
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -22,7 +24,7 @@ func TestSkipValueDifferential(t *testing.T) {
 	check := func(b []byte) {
 		t.Helper()
 		i := SkipSpace(b, 0)
-		end, ok := SkipValue(b, i)
+		end, ok := SkipValue(b, i, 0)
 		valid := ok && SkipSpace(b, end) == len(b)
 		if valid != json.Valid(b) {
 			t.Fatalf("JSON validity = %v for %q, want %v (ok=%v end=%d)", valid, b, json.Valid(b), ok, end)
@@ -143,5 +145,36 @@ func TestScanSimpleString(t *testing.T) {
 		if ok && (string(b[cs:ce]) != s[1:len(s)-1] || end != len(b)) {
 			t.Fatalf("ScanSimpleString(%q) = (%d,%d,%d)", s, cs, ce, end)
 		}
+	}
+}
+
+func TestSkipValueDepth(t *testing.T) {
+	for _, enclosing := range []int{0, 1, 2} {
+		for _, nested := range []int{9998, 9999, 10000, 10001} {
+			values := []string{
+				strings.Repeat("[", nested) + "1" + strings.Repeat("]", nested),
+				strings.Repeat(`{"a":`, nested) + "1" + strings.Repeat("}", nested),
+			}
+			for _, value := range values {
+				wrapped := strings.Repeat("[", enclosing) + value + strings.Repeat("]", enclosing)
+				end, ok := SkipValue([]byte(value), 0, enclosing)
+				got := ok && end == len(value)
+				if want := json.Valid([]byte(wrapped)); got != want {
+					t.Fatalf("enclosing=%d nested=%d: valid = %v, want %v", enclosing, nested, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestScanStringEscapedLong(t *testing.T) {
+	tok := []byte(`"` + strings.Repeat(`\n`, 1<<16) + `"`)
+	end, ok := ScanString(tok, 0)
+	if !ok || end != len(tok) {
+		t.Fatalf("ScanString = (%d, %v), want (%d, true)", end, ok, len(tok))
+	}
+	got, end, ok := AppendUnquoted(tok, 0, nil)
+	if !ok || end != len(tok) || !bytes.Equal(got, bytes.Repeat([]byte{'\n'}, 1<<16)) {
+		t.Fatalf("AppendUnquoted failed for %d escapes (ok=%v, end=%d, len=%d)", 1<<16, ok, end, len(got))
 	}
 }

@@ -21,6 +21,19 @@ func BenchmarkLoadReuseCapture1MiB(b *testing.B) {
 	}
 }
 
+func BenchmarkLoadReuseCapture1MiBEscaped(b *testing.B) {
+	cacheDir := b.TempDir()
+	body := `{"messages":[{"role":"system","content":"` + strings.Repeat(`\n`, 512<<10) + `"}]}`
+	writeTestCaptureB(b, cacheDir, body)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		if _, err := loadReuseCapture(cacheDir, testSessionID); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
 func BenchmarkNormalizeSuggestion(b *testing.B) {
 	text := "  \"Suggestion: Add a regression test for the retry path and verify the cache behavior.\n  "
 	b.ReportAllocs()

@@ -286,7 +286,7 @@ func scanCapture(data []byte) (reuseCapture, captureSpan, bool) {
 				}
 			}
 		default:
-			i, ok = jsonx.SkipValue(data, i)
+			i, ok = jsonx.SkipValue(data, i, 1)
 			if !ok {
 				return capture, bodySpan, false
 			}
@@ -352,7 +352,7 @@ func scanProviderIdentity(data []byte, i int) (captureProviderIdentity, int, boo
 				return ident, i, false
 			}
 		default:
-			i, ok = jsonx.SkipValue(data, i)
+			i, ok = jsonx.SkipValue(data, i, 2)
 			if !ok {
 				return ident, i, false
 			}
@@ -479,7 +479,7 @@ func validateBodyJSON(body []byte, backend string) (string, bool) {
 		return "", false
 	}
 	if body[i] != '{' {
-		end, ok := jsonx.SkipValue(body, i)
+		end, ok := jsonx.SkipValue(body, i, 0)
 		if !ok || jsonx.SkipSpace(body, end) != len(body) {
 			return "", false
 		}
@@ -520,7 +520,7 @@ func validateBodyJSON(body []byte, backend string) (string, bool) {
 				return "", false
 			}
 			valueStart := j
-			j, ok = jsonx.SkipValue(body, j)
+			j, ok = jsonx.SkipValue(body, j, 1)
 			if !ok {
 				return "", false
 			}
