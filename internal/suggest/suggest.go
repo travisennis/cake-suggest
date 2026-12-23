@@ -15,9 +15,7 @@
 package suggest
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,8 +34,6 @@ import (
 const (
 	maxSuggestionChars = 300
 	maxReasonChars     = 300
-	captureVersion     = 1
-	maxCaptureBytes    = 16 << 20
 )
 
 // Context paths that can produce a suggestion.
@@ -149,7 +145,7 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		result.Document = Document{
 			Suggested: false,
 			SessionID: options.SessionID,
-			Reason:    boundedReason(reason.Error()),
+			Reason:    oneLine(reason.Error(), maxReasonChars),
 		}
 		logResult(options, result)
 		return result, nil
@@ -204,26 +200,6 @@ func incompatibleCapture(format string, args ...any) error {
 	return &captureFailure{kind: captureIncompatible, detail: fmt.Sprintf(format, args...)}
 }
 
-type captureProviderIdentity struct {
-	Model       string `json:"model"`
-	ModelConfig string `json:"model_config"`
-}
-
-// reuseCapture is the subset of Cake's request-capture document needed to
-// preflight reuse. The body stays local: it is verified by length and digest
-// and is never logged or sent by cake-suggest.
-type reuseCapture struct {
-	Version          int                      `json:"version"`
-	SessionID        string                   `json:"session_id"`
-	TaskID           string                   `json:"task_id"`
-	Profile          *string                  `json:"profile"`
-	ProviderIdentity *captureProviderIdentity `json:"provider_identity"`
-	Backend          string                   `json:"backend"`
-	Body             string                   `json:"body"`
-	BodySHA256       string                   `json:"body_sha256"`
-	BodyLen          uint64                   `json:"body_len"`
-}
-
 type reusePlan struct {
 	WorkingDirectory string
 }
@@ -258,128 +234,25 @@ func reuseReadiness(
 			options.Model, capture.ProviderIdentity.ModelConfig,
 		)
 	}
-	if !captureProfileMatches(capture.Profile, options.Profile) {
-		return reusePlan{}, incompatibleCapture("%s", captureProfileDetail(capture.Profile, options.Profile))
+	switch {
+	case capture.Profile == nil:
+		if options.Profile != "" {
+			return reusePlan{}, incompatibleCapture(
+				"requested profile %q but the capture has no profile", options.Profile,
+			)
+		}
+	case *capture.Profile != options.Profile:
+		if options.Profile == "" {
+			return reusePlan{}, incompatibleCapture(
+				"requested profile is empty but the capture used %q", *capture.Profile,
+			)
+		}
+		return reusePlan{}, incompatibleCapture(
+			"requested profile %q differs from the capture profile %q",
+			options.Profile, *capture.Profile,
+		)
 	}
 	return reusePlan{WorkingDirectory: reuseWorkingDirectory(session.WorkingDirectory)}, nil
-}
-
-func loadReuseCapture(cacheDir, sessionID string) (*reuseCapture, error) {
-	path := filepath.Join(cacheDir, "session-requests", sessionID+".json")
-	info, err := os.Lstat(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, unavailableCapture("no request capture for session %s", sessionID)
-		}
-		return nil, unavailableCapture("cannot inspect request capture: %v", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, incompatibleCapture("request capture is not a regular file")
-	}
-	if info.Size() > int64(maxCaptureBytes) {
-		return nil, incompatibleCapture(
-			"request capture is %d bytes, above the %d byte limit",
-			info.Size(), maxCaptureBytes,
-		)
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, unavailableCapture("cannot open request capture: %v", err)
-	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, int64(maxCaptureBytes)+1))
-	if err != nil {
-		return nil, unavailableCapture("cannot read request capture: %v", err)
-	}
-	if len(data) > maxCaptureBytes {
-		return nil, incompatibleCapture(
-			"request capture is above the %d byte limit", maxCaptureBytes,
-		)
-	}
-
-	var capture reuseCapture
-	if err := json.Unmarshal(data, &capture); err != nil {
-		return nil, incompatibleCapture("request capture is not valid JSON: %v", err)
-	}
-	switch {
-	case capture.Version != captureVersion:
-		return nil, incompatibleCapture(
-			"capture version %d is not supported (expected %d)",
-			capture.Version, captureVersion,
-		)
-	case capture.SessionID != sessionID:
-		return nil, incompatibleCapture("capture belongs to a different session")
-	case capture.TaskID == "":
-		return nil, incompatibleCapture("capture has no task id")
-	case capture.ProviderIdentity == nil || capture.ProviderIdentity.ModelConfig == "":
-		return nil, incompatibleCapture("capture has no provider model configuration")
-	case capture.Backend != "chat_completions" && capture.Backend != "responses":
-		return nil, incompatibleCapture("capture has unsupported backend %q", capture.Backend)
-	case capture.Body == "":
-		return nil, incompatibleCapture("capture has no request body")
-	case !json.Valid([]byte(capture.Body)):
-		return nil, incompatibleCapture("capture request body is not valid JSON")
-	}
-	if uint64(len(capture.Body)) != capture.BodyLen {
-		return nil, incompatibleCapture(
-			"capture body is %d bytes but the record says %d",
-			len(capture.Body), capture.BodyLen,
-		)
-	}
-	hash := fmt.Sprintf("%x", sha256.Sum256([]byte(capture.Body)))
-	if !strings.EqualFold(hash, capture.BodySHA256) {
-		return nil, incompatibleCapture("capture body digest does not match the record")
-	}
-	if err := validateCaptureBody(&capture); err != nil {
-		return nil, err
-	}
-	return &capture, nil
-}
-
-// validateCaptureBody mirrors the shape Cake appends the instruction to. A
-// body without its message array would fail after the provider identity and
-// freshness checks, so reject it locally.
-func validateCaptureBody(capture *reuseCapture) error {
-	var body map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(capture.Body), &body); err != nil {
-		return incompatibleCapture("capture request body is not a JSON object")
-	}
-	key := "messages"
-	if capture.Backend == "responses" {
-		key = "input"
-	}
-	raw, ok := body[key]
-	if !ok {
-		return incompatibleCapture(
-			"captured %s body has no %s array", capture.Backend, key,
-		)
-	}
-	if trimmed := bytes.TrimSpace(raw); len(trimmed) == 0 || trimmed[0] != '[' {
-		return incompatibleCapture(
-			"captured %s body %s is not an array", capture.Backend, key,
-		)
-	}
-	return nil
-}
-
-func captureProfileMatches(capture *string, requested string) bool {
-	if capture == nil {
-		return requested == ""
-	}
-	return *capture == requested
-}
-
-func captureProfileDetail(capture *string, requested string) string {
-	switch {
-	case capture == nil && requested != "":
-		return fmt.Sprintf("requested profile %q but the capture has no profile", requested)
-	case capture == nil:
-		return "capture profile differs from the request"
-	case requested == "":
-		return fmt.Sprintf("requested profile is empty but the capture used %q", *capture)
-	default:
-		return fmt.Sprintf("requested profile %q differs from the capture profile %q", requested, *capture)
-	}
 }
 
 func reuseWorkingDirectory(dir string) string {
@@ -476,10 +349,6 @@ func documentFrom(raw, sessionID string) (Document, error) {
 	}, nil
 }
 
-func boundedReason(text string) string {
-	return oneLine(text, maxReasonChars)
-}
-
 type modelDocument struct {
 	Suggested  *bool  `json:"suggested"`
 	Suggestion string `json:"suggestion"`
@@ -510,27 +379,11 @@ func noOpReason(reason string) string {
 // leading "Suggestion:" label, and bounds the length. A result that is empty
 // after normalization is not a suggestion.
 func NormalizeSuggestion(text string) (string, bool) {
-	text = strings.Map(func(r rune) rune {
-		switch {
-		case r == '\n' || r == '\r' || r == '\t':
-			return ' '
-		case unicode.IsControl(r):
-			return -1
-		default:
-			return r
-		}
-	}, text)
-	text = oneLine(text, 0)
+	text = normalizeText(text)
 	if text == "" {
 		return "", false
 	}
-	lower := strings.ToLower(text)
-	for _, prefix := range []string{"suggestion:", "next prompt:", "next message:"} {
-		if strings.HasPrefix(lower, prefix) {
-			text = strings.TrimSpace(text[len(prefix):])
-			break
-		}
-	}
+	text = stripSuggestionLabel(text)
 	text = trimWrappingQuotes(text)
 	if text == "" {
 		return "", false
@@ -539,12 +392,202 @@ func NormalizeSuggestion(text string) (string, bool) {
 	return text, text != ""
 }
 
+// normalizeText maps newlines, carriage returns, and tabs to spaces, drops
+// other control characters, and collapses every rune reported by
+// unicode.IsSpace to a single ASCII space.
+func normalizeText(text string) string {
+	clean := true
+	ascii := true
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c >= utf8.RuneSelf {
+			ascii = false
+			clean = false
+			break
+		}
+		if !clean {
+			continue
+		}
+		if c < 0x20 || c == 0x7f {
+			clean = false
+			continue
+		}
+		if c == ' ' && (i == 0 || i == len(text)-1 || text[i-1] == ' ') {
+			clean = false
+		}
+	}
+	if clean {
+		return text
+	}
+
+	var b strings.Builder
+	b.Grow(len(text))
+	pendingSpace := false
+	if ascii {
+		for i := 0; i < len(text); {
+			for i < len(text) {
+				c := text[i]
+				if c == '\n' || c == '\r' || c == '\t' || c == ' ' {
+					pendingSpace = true
+					i++
+					continue
+				}
+				if c < 0x20 || c == 0x7f {
+					i++
+					continue
+				}
+				break
+			}
+			if i >= len(text) {
+				break
+			}
+			if pendingSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			pendingSpace = false
+			start := i
+			for i < len(text) {
+				c := text[i]
+				if c == '\n' || c == '\r' || c == '\t' || c == ' ' || c < 0x20 || c == 0x7f {
+					break
+				}
+				i++
+			}
+			b.WriteString(text[start:i])
+		}
+		return b.String()
+	}
+	for _, r := range text {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			pendingSpace = true
+		case unicode.IsControl(r):
+		case unicode.IsSpace(r):
+			pendingSpace = true
+		default:
+			if pendingSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			pendingSpace = false
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func stripSuggestionLabel(text string) string {
+	probe := len(text)
+	if probe > 13 {
+		probe = 13
+	}
+	for i := 0; i < probe; i++ {
+		if text[i] >= utf8.RuneSelf {
+			lower := strings.ToLower(text)
+			for _, prefix := range [...]string{"suggestion:", "next prompt:", "next message:"} {
+				if strings.HasPrefix(lower, prefix) {
+					return strings.TrimSpace(text[len(prefix):])
+				}
+			}
+			return text
+		}
+	}
+	for _, prefix := range [...]string{"suggestion:", "next prompt:", "next message:"} {
+		if hasPrefixFoldASCII(text, prefix) {
+			return strings.TrimSpace(text[len(prefix):])
+		}
+	}
+	return text
+}
+
+func hasPrefixFoldASCII(text, prefix string) bool {
+	if len(text) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		c := text[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// oneLine collapses Unicode whitespace runs to single ASCII spaces and bounds
+// the result to max runes when max is positive.
 func oneLine(text string, max int) string {
-	text = strings.Join(strings.Fields(text), " ")
+	text = collapseSpaces(text)
 	if max > 0 {
 		text = truncateRunes(text, max)
 	}
 	return text
+}
+
+func collapseSpaces(text string) string {
+	clean := true
+	ascii := true
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if c >= utf8.RuneSelf {
+			ascii = false
+			clean = false
+			break
+		}
+		if !clean {
+			continue
+		}
+		if isASCIISpace(c) {
+			if c != ' ' || i == 0 || i == len(text)-1 || isASCIISpace(text[i-1]) {
+				clean = false
+			}
+		}
+	}
+	if clean {
+		return text
+	}
+
+	var b strings.Builder
+	b.Grow(len(text))
+	pendingSpace := false
+	if ascii {
+		for i := 0; i < len(text); {
+			for i < len(text) && isASCIISpace(text[i]) {
+				pendingSpace = true
+				i++
+			}
+			if i >= len(text) {
+				break
+			}
+			if pendingSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			pendingSpace = false
+			start := i
+			for i < len(text) && !isASCIISpace(text[i]) {
+				i++
+			}
+			b.WriteString(text[start:i])
+		}
+		return b.String()
+	}
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			pendingSpace = true
+			continue
+		}
+		if pendingSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		pendingSpace = false
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func isASCIISpace(c byte) bool {
+	return c == ' ' || (c >= '\t' && c <= '\r')
 }
 
 func trimWrappingQuotes(text string) string {
@@ -561,15 +604,26 @@ func trimWrappingQuotes(text string) string {
 }
 
 func truncateRunes(text string, max int) string {
-	if max <= 0 || utf8.RuneCountInString(text) <= max {
+	if max <= 0 {
 		return text
 	}
-	runes := []rune(text)
-	cut := string(runes[:max])
-	if index := strings.LastIndexByte(cut, ' '); index > max/2 {
-		cut = cut[:index]
+	count := 0
+	cut := len(text)
+	for i := range text {
+		if count == max {
+			cut = i
+			break
+		}
+		count++
 	}
-	return strings.TrimSpace(cut)
+	if cut == len(text) {
+		return text
+	}
+	out := text[:cut]
+	if index := strings.LastIndexByte(out, ' '); index > max/2 {
+		out = out[:index]
+	}
+	return strings.TrimSpace(out)
 }
 
 func logResult(options Options, result Result) {
@@ -614,33 +668,7 @@ Rules:
 ` + suggestionRules + `
 `
 
-// buildReuseInstructions returns the final user message for exact request
-// reuse. A reused body bypasses Cake's usual output-schema context, so this
-// message also carries the schema the final message must satisfy.
-func buildReuseInstructions() string {
-	return suggestionPreamble + `
-The reused request does not carry Cake's output-schema context. The final message must validate against this JSON Schema (draft 2020-12):
-
-` + outputSchema() + `
-
-Return only the JSON document required by the output schema. Do not include Markdown code fences, commentary, or any other text.
-
-END OF SUGGESTION REQUEST`
-}
-
-// buildResumeInstructions returns the final user message for the one rebuilt
-// resume used after a stale capture. Cake's normal output-schema context is
-// present on this path, so the schema is not duplicated here.
-func buildResumeInstructions() string {
-	return suggestionPreamble + `
-The run's output schema constrains the final message. Return only the JSON document required by that schema. Do not include Markdown code fences, commentary, or any other text.
-
-END OF SUGGESTION REQUEST`
-}
-
-// outputSchema constrains the final model response.
-func outputSchema() string {
-	return `{
+const outputSchemaJSON = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "required": ["suggested"],
@@ -650,4 +678,30 @@ func outputSchema() string {
     "reason": {"type": "string", "maxLength": 300}
   }
 }`
-}
+
+// buildReuseInstructions returns the final user message for exact request
+// reuse. A reused body bypasses Cake's usual output-schema context, so this
+// message also carries the schema the final message must satisfy.
+var reuseInstructions = suggestionPreamble + `
+The reused request does not carry Cake's output-schema context. The final message must validate against this JSON Schema (draft 2020-12):
+
+` + outputSchemaJSON + `
+
+Return only the JSON document required by the output schema. Do not include Markdown code fences, commentary, or any other text.
+
+END OF SUGGESTION REQUEST`
+
+func buildReuseInstructions() string { return reuseInstructions }
+
+// buildResumeInstructions returns the final user message for the one rebuilt
+// resume used after a stale capture. Cake's normal output-schema context is
+// present on this path, so the schema is not duplicated here.
+var resumeInstructions = suggestionPreamble + `
+The run's output schema constrains the final message. Return only the JSON document required by that schema. Do not include Markdown code fences, commentary, or any other text.
+
+END OF SUGGESTION REQUEST`
+
+func buildResumeInstructions() string { return resumeInstructions }
+
+// outputSchema constrains the final model response.
+func outputSchema() string { return outputSchemaJSON }

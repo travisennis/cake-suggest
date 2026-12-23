@@ -14,12 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
-)
-
-var sessionIDPattern = regexp.MustCompile(
-	`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
 )
 
 const (
@@ -88,7 +83,27 @@ func ResolveCacheDir(dataDir string, dataDirConfigured bool) (string, error) {
 // session identity. It also keeps a caller-supplied value from escaping the
 // capture directory path.
 func ValidSessionID(id string) bool {
-	return sessionIDPattern.MatchString(id)
+	if len(id) != 36 {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		c := id[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !isLowerHex(c) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isLowerHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f'
 }
 
 // ReplayOptions describes one read-only session replay.
@@ -213,10 +228,8 @@ func (e *CaptureStaleError) Error() string { return e.Detail }
 // unavailable; reuse bypasses project context, so the child then inherits
 // cake-suggest's directory.
 func Reuse(ctx context.Context, options ReuseOptions) (string, Usage, error) {
-	args := []string{
-		"--resume", options.SessionID,
-		"--reuse-last-request",
-	}
+	args := make([]string, 0, 12)
+	args = append(args, "--resume", options.SessionID, "--reuse-last-request")
 	if options.Model != "" {
 		args = append(args, "--model", options.Model)
 	}
@@ -247,11 +260,8 @@ func Reuse(ctx context.Context, options ReuseOptions) (string, Usage, error) {
 // state, including any compaction checkpoint. --tool-choice none keeps the
 // call generation-only while preserving the normal tool schemas.
 func Resume(ctx context.Context, options ResumeOptions) (string, Usage, error) {
-	args := []string{
-		"--resume", options.SessionID,
-		"--read-only",
-		"--tool-choice", "none",
-	}
+	args := make([]string, 0, 14)
+	args = append(args, "--resume", options.SessionID, "--read-only", "--tool-choice", "none")
 	if options.Model != "" {
 		args = append(args, "--model", options.Model)
 	}
@@ -299,7 +309,8 @@ func runSuggestionCompletion(
 		return "", Usage{}, err
 	}
 
-	args := append([]string(nil), options.args...)
+	args := make([]string, 0, len(options.args)+6)
+	args = append(args, options.args...)
 	args = append(args,
 		"--output-format", "json",
 		"--output-schema", schemaPath,
@@ -433,41 +444,92 @@ func (w *capBuffer) Write(p []byte) (int, error) {
 func (w *capBuffer) Bytes() []byte  { return w.buf.Bytes() }
 func (w *capBuffer) String() string { return w.buf.String() }
 
-// tailBuffer retains the last limit bytes of diagnostics.
+// tailBuffer retains the last limit bytes of diagnostics in a ring so a
+// chatty process never causes quadratic copying.
 type tailBuffer struct {
 	limit int
 	buf   []byte
+	start int
+	used  int
 }
 
 func (w *tailBuffer) Write(p []byte) (int, error) {
-	w.buf = append(w.buf, p...)
-	if len(w.buf) > w.limit {
-		w.buf = append([]byte(nil), w.buf[len(w.buf)-w.limit:]...)
+	if w.limit <= 0 {
+		return len(p), nil
 	}
+	if len(w.buf) < w.limit {
+		w.buf = make([]byte, w.limit)
+	}
+	if len(p) >= w.limit {
+		copy(w.buf, p[len(p)-w.limit:])
+		w.start = 0
+		w.used = w.limit
+		return len(p), nil
+	}
+	if len(p) == 0 {
+		return 0, nil
+	}
+	free := w.limit - w.used
+	if len(p) <= free {
+		w.writeAt((w.start+w.used)%w.limit, p)
+		w.used += len(p)
+		return len(p), nil
+	}
+	drop := len(p) - free
+	w.start = (w.start + drop) % w.limit
+	w.writeAt((w.start+len(w.buf)-len(p))%w.limit, p)
+	w.used = w.limit
 	return len(p), nil
 }
 
-func (w *tailBuffer) String() string { return string(w.buf) }
+func (w *tailBuffer) writeAt(pos int, p []byte) {
+	n := copy(w.buf[pos:], p)
+	if n < len(p) {
+		copy(w.buf, p[n:])
+	}
+}
+
+func (w *tailBuffer) String() string {
+	if w.used == 0 {
+		return ""
+	}
+	if w.start == 0 {
+		return string(w.buf[:w.used])
+	}
+	out := make([]byte, w.used)
+	n := copy(out, w.buf[w.start:])
+	if n < w.used {
+		copy(out[n:], w.buf[:w.used-n])
+	}
+	return string(out)
+}
 
 // environmentWith returns the process environment with the supplied key/value
 // pairs replaced, so the child sees the intended values.
 func environmentWith(keyValues ...string) []string {
 	env := os.Environ()
-	filtered := make([]string, 0, len(env)+len(keyValues)/2)
+	if len(keyValues) == 0 {
+		return env
+	}
+	out := make([]string, 0, len(env)+len(keyValues)/2)
 	for _, entry := range env {
-		skip := false
-		for i := 0; i+1 < len(keyValues); i += 2 {
-			if strings.HasPrefix(entry, keyValues[i]+"=") {
-				skip = true
-				break
-			}
+		if replacedEnvEntry(entry, keyValues) {
+			continue
 		}
-		if !skip {
-			filtered = append(filtered, entry)
-		}
+		out = append(out, entry)
 	}
 	for i := 0; i+1 < len(keyValues); i += 2 {
-		filtered = append(filtered, keyValues[i]+"="+keyValues[i+1])
+		out = append(out, keyValues[i]+"="+keyValues[i+1])
 	}
-	return filtered
+	return out
+}
+
+func replacedEnvEntry(entry string, keyValues []string) bool {
+	for i := 0; i+1 < len(keyValues); i += 2 {
+		key := keyValues[i]
+		if len(entry) > len(key) && entry[len(key)] == '=' && entry[:len(key)] == key {
+			return true
+		}
+	}
+	return false
 }

@@ -6,6 +6,14 @@ a fake Cake process and require no real Cake binary or model call.
 
 ## Verification record
 
+- 2026-12-23 internals rewrite verification: on an Apple M5 with Go 1.27.5,
+  benchmarks against `master` (`go test ./internal/... -bench . -benchmem`
+  with identical fixtures) reduced the 10-message replay parse from 49.1 µs /
+  1.06 MB to 1.04 µs / 80 B (47x), the 47 MiB replay parse from 89.3 ms /
+  122 MB / 540,026 allocations to 14.7 ms / 80 B / 4 allocations (6.1x), the
+  1 MiB capture preflight from 2.68 ms / 8.59 MB to 0.67 ms / 2.11 MB (4.0x),
+  and the 8 KiB stderr tail from 1.37 ms / 18.9 MB to 18.5 µs / 16 KiB (74x).
+  `just ci`, `just test-race`, and `GOTOOLCHAIN=go1.26.0 go test ./...` pass.
 - `just ci` and `go test -race ./...` pass. `just ci` covers `gofmt`, `go vet`,
   the pinned linter, tests, the pinned vulnerability check, a build, and the
   revision assertion. The revision assertion covers present and dirty build
