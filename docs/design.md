@@ -83,7 +83,7 @@ The normal completion is:
 ```sh
 cake --resume <uuid> --reuse-last-request \
   --output-format json --output-schema <temp> \
-  [-model <name>] [-profile <name>] -
+  [--model <name>] [--profile <name>] -
 ```
 
 The suggestion instructions arrive on stdin as a final user message. The
@@ -115,7 +115,7 @@ signature is recovered. The tool retries exactly once with:
 ```sh
 cake --resume <uuid> --read-only --tool-choice none \
   --output-format json --output-schema <temp> \
-  [-model <name>] [-profile <name>] -
+  [--model <name>] [--profile <name>] -
 ```
 
 This rebuilds the request from the current session, including any compaction
