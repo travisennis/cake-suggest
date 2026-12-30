@@ -48,9 +48,11 @@ the working directory and the session identity. It also tracks the newest
 `task_start` or `task_complete` record to obtain the latest task id.
 
 Replay errors, an oversized stream, malformed JSON, a missing `session_meta`,
-a different session identity, or a task record for another session are
-failures. The conversation is not projected here; exact reuse sends the
-captured body instead.
+a different session identity, or a task record for another session (including
+one before `session_meta`) are failures. Untrusted replay error details and
+session identities are collapsed to a bounded printable line before entering
+an error message. The conversation is not projected here; exact reuse sends
+the captured body instead.
 
 ## Preflight the capture
 

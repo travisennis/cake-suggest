@@ -6,6 +6,15 @@ a fake Cake process and require no real Cake binary or model call.
 
 ## Verification record
 
+- 2026-12-30 follow-up verification: `just ci` and `just test-race` pass
+after a Unicode label-stripping fix (U+0130), consistent control-character
+handling in reasons, bounded and sanitized replay diagnostics, pre-meta task
+session validation, non-JSON and verbose output fixes with stdout write-error
+checks, bounded CLI argument echoes, clearer capture decode diagnostics,
+schema permission and cleanup tests, process-timeout tests, and a 473,107-exec
+differential fuzz run of `FuzzValidateBodyJSONMatchesEncodingJSON` with no
+divergence from `encoding/json`. README, usage text, and CI workflow were
+synced in the same pass.
 - 2026-12-30 hardening and coverage verification: `just ci` and
   `just test-race` pass after bounded diagnostics, prompt child cancellation
   and cleanup, capture file-identity and integrity-ordering checks, replay task

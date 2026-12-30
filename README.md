@@ -27,7 +27,7 @@ brew install travisennis/tap/cake-suggest
 
 ## Install
 
-Homebrew is shown above. Direct install, latest release, checksum-verified,
+Homebrew is shown above. Direct install from the latest release, checksum-verified:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/travisennis/homebrew-tap/master/install.sh |
@@ -127,14 +127,14 @@ The run is a no-op without a model call when:
 | Flag | Meaning |
 | --- | --- |
 | `-cake-bin <path>` | Cake executable. Default `$CAKE_BIN`, then `cake` on `PATH`. |
-| `-data-dir <path>` | Cake data root. Default `$CAKE_DATA_DIR`, then `~/.local/share/cake`; when set, the capture cache also lives under it. |
+| `-data-dir <path>` | Cake data root. Default `$CAKE_DATA_DIR`, then `~/.local/share/cake`; when set, the capture cache also lives under it. With no configured data root, captures are read from `~/.cache/cake/session-requests`. |
 | `-model <name>` | Model entry for the suggestion. Empty uses the capture's model configuration; a different name is a no-op. |
 | `-profile <name>` | Profile for the suggestion. Empty requires the capture to have no profile; otherwise it must match. |
 | `-reasoning-effort <effort>` | Accepted for caller compatibility. A non-empty value makes the run a no-op. |
-| `-timeout <duration>` | Whole-request deadline, including replay and the reuse call. Default `50s`. cake-repl allows `60s`. |
+| `-timeout <duration>` | Whole-request deadline, including replay and model calls. Default `50s`. cake-repl allows `60s`. |
 | `-max-replay-bytes <n>` | Replay stream bound. Default `67108864` (64 MiB). |
 | `-json` | Emit one JSON document. |
-| `-verbose` | Print content-free timings, mode, token usage, and a no-op reason to stderr. |
+| `-verbose` | Print content-free timings, mode, token usage (including cached tokens), and a no-op reason to stderr. |
 
 ## Limitations
 
