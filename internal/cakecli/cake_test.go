@@ -30,6 +30,34 @@ func TestResolveDataDir(t *testing.T) {
 	}
 }
 
+func TestResolveDataDirDefaultHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the default data path uses HOME on Unix")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CAKE_DATA_DIR", "")
+	got, err := ResolveDataDir("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(home, ".local", "share", "cake")
+	if got != want {
+		t.Fatalf("ResolveDataDir(default) = %q, want %q", got, want)
+	}
+	got, err = ResolveDataDir("relative-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err = filepath.Abs("relative-data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("ResolveDataDir(relative) = %q, want %q", got, want)
+	}
+}
+
 func TestResolveCacheDir(t *testing.T) {
 	t.Setenv("CAKE_DATA_DIR", "")
 	dataDir := filepath.Join(t.TempDir(), "data")
@@ -97,6 +125,35 @@ func TestResolveBinaryWithPath(t *testing.T) {
 	if got != path {
 		t.Fatalf("ResolveBinary(%q) = %q", path, got)
 	}
+}
+
+func TestResolveBinaryPrefersOverrideAndEnvironment(t *testing.T) {
+	override := writeExecutable(t)
+	envPath := writeExecutable(t)
+	t.Setenv("CAKE_BIN", envPath)
+	got, err := ResolveBinary("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != envPath {
+		t.Fatalf("ResolveBinary(env) = %q, want %q", got, envPath)
+	}
+	got, err = ResolveBinary(override)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != override {
+		t.Fatalf("ResolveBinary(override) = %q, want %q", got, override)
+	}
+}
+
+func writeExecutable(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "cake")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func TestResolveBinaryFromPATH(t *testing.T) {

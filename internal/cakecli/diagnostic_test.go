@@ -26,6 +26,21 @@ func TestBoundDiagnosticTrimsAndCapsText(t *testing.T) {
 	}
 }
 
+func TestBoundDiagnosticExactBoundaryAndInvalidUTF8(t *testing.T) {
+	exact := strings.Repeat("x", maxDiagnosticBytes)
+	if got := boundDiagnostic(exact); got != exact {
+		t.Fatalf("boundDiagnostic(exact) length = %d, want unchanged", len(got))
+	}
+	invalid := strings.Repeat("\xff", maxDiagnosticBytes+10)
+	got := boundDiagnostic(invalid)
+	if !strings.HasSuffix(got, " ... (truncated)") {
+		t.Fatalf("boundDiagnostic(invalid) = %q, want the truncation marker", got)
+	}
+	if len(got) > maxDiagnosticBytes+len(" ... (truncated)") {
+		t.Fatalf("boundDiagnostic(invalid) length = %d, want bounded", len(got))
+	}
+}
+
 func TestCompletionErrorBoundsLargeDiagnostics(t *testing.T) {
 	big := strings.Repeat("x", 4*maxDiagnosticBytes)
 	err := completionError(context.Background(), "request reuse", errors.New("boom"), big, big)

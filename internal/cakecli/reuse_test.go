@@ -308,6 +308,81 @@ func TestReuseBoundsLargeCompletionOutput(t *testing.T) {
 	}
 }
 
+func TestWriteOutputSchemaIsOwnerOnly(t *testing.T) {
+	dir := t.TempDir()
+	path, err := writeOutputSchema(dir, `{"type":"object"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("schema mode = %o, want 600", got)
+	}
+	if got := readTestFile(t, path); got != `{"type":"object"}` {
+		t.Fatalf("schema content = %q", got)
+	}
+}
+
+func TestSuggestionCallRemovesItsTempSchema(t *testing.T) {
+	temp := t.TempDir()
+	pathFile := filepath.Join(temp, "schema-path")
+	script := filepath.Join(temp, "fake-cake")
+	body := `#!/bin/sh
+set -eu
+want_schema=0
+for arg in "$@"; do
+  if [ "$want_schema" = 1 ]; then
+    printf '%s' "$arg" > "$FAKE_SCHEMA_PATH_FILE"
+    want_schema=0
+  elif [ "$arg" = "--output-schema" ]; then
+    want_schema=1
+  fi
+done
+cat >/dev/null
+if [ -n "${FAKE_FAIL:-}" ]; then
+  printf 'boom' >&2
+  exit 1
+fi
+printf '%s\n' '{"result":"{\"suggested\":true,\"suggestion\":\"Add a test.\"}"}'
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_SCHEMA_PATH_FILE", pathFile)
+
+	for _, test := range []struct{ name, fail string }{
+		{name: "success", fail: ""},
+		{name: "failure", fail: "1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("FAKE_FAIL", test.fail)
+			_ = os.Remove(pathFile)
+			_, _, err := Reuse(context.Background(), ReuseOptions{
+				Binary:       script,
+				SessionID:    "01234567-89ab-4cde-8f01-23456789abcd",
+				OutputSchema: `{"type":"object"}`,
+				Instructions: "instructions",
+			})
+			if test.fail == "" && err != nil {
+				t.Fatal(err)
+			}
+			if test.fail != "" && err == nil {
+				t.Fatal("expected the fake Cake failure")
+			}
+			schemaPath := strings.TrimSpace(readTestFile(t, pathFile))
+			if _, err := os.Stat(schemaPath); !os.IsNotExist(err) {
+				t.Fatalf("schema file still exists: %v", err)
+			}
+			if _, err := os.Stat(filepath.Dir(schemaPath)); !os.IsNotExist(err) {
+				t.Fatalf("schema directory still exists: %v", err)
+			}
+		})
+	}
+}
+
 func readTestFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)

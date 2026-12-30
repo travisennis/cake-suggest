@@ -164,6 +164,33 @@ func TestReuseCancelsOversizedCompletion(t *testing.T) {
 	}
 }
 
+func TestSuggestionCompletionsReportTimeout(t *testing.T) {
+	script := writeScript(t, "#!/bin/sh\nexec sleep 30\n")
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, _, err := Reuse(ctx, ReuseOptions{
+		Binary:       script,
+		SessionID:    "01234567-89ab-4cde-8f01-23456789abcd",
+		OutputSchema: `{"type":"object"}`,
+		Instructions: "instructions",
+	})
+	if err == nil || !strings.Contains(err.Error(), "request reuse timed out") {
+		t.Fatalf("Reuse error = %v, want a timeout", err)
+	}
+
+	ctx, cancel = context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	_, _, err = Resume(ctx, ResumeOptions{
+		Binary:       script,
+		SessionID:    "01234567-89ab-4cde-8f01-23456789abcd",
+		OutputSchema: `{"type":"object"}`,
+		Instructions: "instructions",
+	})
+	if err == nil || !strings.Contains(err.Error(), "suggestion resume timed out") {
+		t.Fatalf("Resume error = %v, want a timeout", err)
+	}
+}
+
 func TestCompletionBoundsCleanupAfterInheritedPipe(t *testing.T) {
 	script := filepath.Join(t.TempDir(), "fake-cake")
 	body := "#!/bin/sh\ncat >/dev/null\nsleep 5 &\nexit 0\n"
