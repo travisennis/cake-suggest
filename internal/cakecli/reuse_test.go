@@ -268,6 +268,47 @@ func TestReuseRejectsAnEmptyResult(t *testing.T) {
 	}
 }
 
+func TestReuseBoundsLargeCompletionOutput(t *testing.T) {
+	big := strings.Repeat("x", 4*maxDiagnosticBytes)
+	tests := []struct {
+		name   string
+		output string
+	}{
+		{name: "invalid json", output: big},
+		{name: "error field", output: `{"error":"` + big + `"}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			temp := t.TempDir()
+			outputFile := filepath.Join(temp, "output")
+			if err := os.WriteFile(outputFile, []byte(test.output), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			script := filepath.Join(temp, "fake-cake")
+			body := "#!/bin/sh\ncat >/dev/null\ncat \"$FAKE_OUTPUT_FILE\"\n"
+			if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("FAKE_OUTPUT_FILE", outputFile)
+			_, _, err := Reuse(context.Background(), ReuseOptions{
+				Binary:       script,
+				SessionID:    "01234567-89ab-4cde-8f01-23456789abcd",
+				OutputSchema: `{"type":"object"}`,
+				Instructions: "instructions",
+			})
+			if err == nil {
+				t.Fatal("expected an error from malformed completion output")
+			}
+			if len(err.Error()) > maxDiagnosticBytes+128 {
+				t.Fatalf("error length = %d, want bounded: %.120s", len(err.Error()), err)
+			}
+			if !strings.Contains(err.Error(), "(truncated)") {
+				t.Fatalf("error was not marked truncated: %.120s", err)
+			}
+		})
+	}
+}
+
 func readTestFile(t *testing.T, path string) string {
 	t.Helper()
 	data, err := os.ReadFile(path)

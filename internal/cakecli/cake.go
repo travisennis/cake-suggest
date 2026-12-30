@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -26,6 +27,8 @@ const (
 	maxCompletionBytes = 4 << 20
 	// maxStderrBytes bounds the retained diagnostic tail.
 	maxStderrBytes = 8 << 10
+	// maxDiagnosticBytes bounds any subprocess detail placed in an error.
+	maxDiagnosticBytes = 2 << 10
 )
 
 // ResolveBinary returns the Cake executable to use. An explicit path or a
@@ -153,9 +156,9 @@ func replayError(ctx context.Context, err error, stderr string) error {
 	case ctx.Err() != nil:
 		return fmt.Errorf("cake replay canceled: %w", ctx.Err())
 	}
-	detail := strings.TrimSpace(stderr)
+	detail := boundDiagnostic(stderr)
 	if detail == "" {
-		detail = err.Error()
+		detail = boundDiagnostic(err.Error())
 	}
 	return fmt.Errorf("cake replay failed: %s", detail)
 }
@@ -356,7 +359,7 @@ func runCompletion(ctx context.Context, cmd *exec.Cmd, label string) (string, Us
 	if err := json.Unmarshal(stdout.Bytes(), &completion); err != nil {
 		return "", usage, fmt.Errorf(
 			"%s returned invalid completion JSON: %w: %s",
-			label, err, strings.TrimSpace(stdout.String()),
+			label, err, boundDiagnostic(stdout.String()),
 		)
 	}
 	if len(completion.Usage) > 0 {
@@ -365,7 +368,7 @@ func runCompletion(ctx context.Context, cmd *exec.Cmd, label string) (string, Us
 		_ = json.Unmarshal(completion.Usage, &usage)
 	}
 	if completion.Error != nil && strings.TrimSpace(*completion.Error) != "" {
-		return "", usage, fmt.Errorf("%s failed: %s", label, strings.TrimSpace(*completion.Error))
+		return "", usage, fmt.Errorf("%s failed: %s", label, boundDiagnostic(*completion.Error))
 	}
 	if completion.Result == nil || strings.TrimSpace(*completion.Result) == "" {
 		return "", usage, fmt.Errorf("%s returned an empty result", label)
@@ -407,15 +410,29 @@ func completionError(ctx context.Context, label string, err error, stderr, stdou
 		failure.cause = ctx.Err()
 		return failure
 	}
-	detail := strings.TrimSpace(stderr)
+	detail := boundDiagnostic(stderr)
 	if detail == "" {
-		detail = strings.TrimSpace(stdout)
+		detail = boundDiagnostic(stdout)
 	}
 	if detail == "" {
-		detail = err.Error()
+		detail = boundDiagnostic(err.Error())
 	}
 	failure.message = fmt.Sprintf("%s failed: %s", label, detail)
 	return failure
+}
+
+// boundDiagnostic trims subprocess output and caps it at maxDiagnosticBytes
+// without splitting a UTF-8 rune, so an error message stays bounded.
+func boundDiagnostic(text string) string {
+	text = strings.TrimSpace(text)
+	if len(text) <= maxDiagnosticBytes {
+		return text
+	}
+	cut := maxDiagnosticBytes
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(text[:cut]) + " ... (truncated)"
 }
 
 // capBuffer keeps at most limit bytes and records whether more arrived. It
