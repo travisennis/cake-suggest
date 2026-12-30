@@ -13,9 +13,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/travisennis/cake-suggest/internal/jsonx"
 )
+
+// maxDiagnosticFieldBytes bounds any untrusted replay field placed in an
+// error message so a malformed stream cannot flood stderr.
+const maxDiagnosticFieldBytes = 2 << 10
 
 // Session is the metadata cake-suggest needs from one replay.
 type Session struct {
@@ -59,6 +65,10 @@ func Parse(data []byte, wantSessionID string) (Session, error) {
 	result := Session{SessionID: wantSessionID}
 	sawMeta := false
 	lineNo := 0
+	var (
+		pendingTaskSession string
+		pendingTaskLine    int
+	)
 
 	for len(data) > 0 {
 		lineNo++
@@ -90,14 +100,15 @@ func Parse(data []byte, wantSessionID string) (Session, error) {
 
 		switch rec.Type {
 		case "replay_error":
-			detail := strings.TrimSpace(rec.Error)
+			detail := boundedField(rec.Error)
 			if detail == "" {
 				detail = "no diagnostic"
 			}
-			if rec.Kind == "" {
+			kind := boundedField(rec.Kind)
+			if kind == "" {
 				return Session{}, fmt.Errorf("cake replay failed: %s", detail)
 			}
-			return Session{}, fmt.Errorf("cake replay failed (%s): %s", rec.Kind, detail)
+			return Session{}, fmt.Errorf("cake replay failed (%s): %s", kind, detail)
 		case "session_meta":
 			if rec.SessionID == "" {
 				return Session{}, fmt.Errorf("replay line %d: session_meta has no session_id", lineNo)
@@ -105,21 +116,40 @@ func Parse(data []byte, wantSessionID string) (Session, error) {
 			if wantSessionID != "" && rec.SessionID != wantSessionID {
 				return Session{}, fmt.Errorf(
 					"replay returned session %s, not the requested %s",
-					rec.SessionID, wantSessionID,
+					boundedField(rec.SessionID), boundedField(wantSessionID),
 				)
 			}
 			if sawMeta && rec.SessionID != result.SessionID {
 				return Session{}, fmt.Errorf("replay contains more than one session identity")
 			}
+			if pendingTaskSession != "" && pendingTaskSession != rec.SessionID {
+				return Session{}, fmt.Errorf(
+					"replay line %d: task record belongs to session %s, not %s",
+					pendingTaskLine, boundedField(pendingTaskSession), boundedField(rec.SessionID),
+				)
+			}
 			sawMeta = true
 			result.SessionID = rec.SessionID
 			result.WorkingDirectory = rec.WorkingDirectory
 		case "task_start", "task_complete":
-			if rec.SessionID != "" && result.SessionID != "" && rec.SessionID != result.SessionID {
-				return Session{}, fmt.Errorf(
-					"replay line %d: task record belongs to session %s, not %s",
-					lineNo, rec.SessionID, result.SessionID,
-				)
+			if rec.SessionID != "" {
+				switch {
+				case result.SessionID != "":
+					if rec.SessionID != result.SessionID {
+						return Session{}, fmt.Errorf(
+							"replay line %d: task record belongs to session %s, not %s",
+							lineNo, boundedField(rec.SessionID), boundedField(result.SessionID),
+						)
+					}
+				case pendingTaskSession == "":
+					pendingTaskSession = rec.SessionID
+					pendingTaskLine = lineNo
+				case pendingTaskSession != rec.SessionID:
+					return Session{}, fmt.Errorf(
+						"replay line %d: task record belongs to session %s, not %s",
+						lineNo, boundedField(rec.SessionID), boundedField(pendingTaskSession),
+					)
+				}
 			}
 			if rec.TaskID != "" {
 				result.LastTaskID = rec.TaskID
@@ -131,6 +161,47 @@ func Parse(data []byte, wantSessionID string) (Session, error) {
 		return Session{}, fmt.Errorf("replay stream has no session_meta record")
 	}
 	return result, nil
+}
+
+// boundedField renders an untrusted replay string as one printable line and
+// bounds its size, keeping an error message safe even for a corrupt stream.
+func boundedField(text string) string {
+	var b strings.Builder
+	if len(text) > maxDiagnosticFieldBytes {
+		b.Grow(maxDiagnosticFieldBytes + 4)
+	} else {
+		b.Grow(len(text))
+	}
+	pendingSpace := false
+scan:
+	for _, r := range text {
+		switch {
+		case r == '\t' || r == '\n' || r == '\r' || r == ' ':
+			pendingSpace = true
+		case unicode.IsControl(r):
+			// Drop control characters so the diagnostic stays printable text.
+		case unicode.IsSpace(r):
+			pendingSpace = true
+		default:
+			if pendingSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			pendingSpace = false
+			b.WriteRune(r)
+			if b.Len() > maxDiagnosticFieldBytes {
+				break scan
+			}
+		}
+	}
+	out := b.String()
+	if len(out) <= maxDiagnosticFieldBytes {
+		return out
+	}
+	cut := maxDiagnosticFieldBytes
+	for cut > 0 && !utf8.RuneStart(out[cut]) {
+		cut--
+	}
+	return strings.TrimSpace(out[:cut]) + " ... (truncated)"
 }
 
 // scanRecord validates one replay line and extracts the fields Parse uses.

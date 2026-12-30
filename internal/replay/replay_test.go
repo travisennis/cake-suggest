@@ -126,3 +126,98 @@ func TestParseRejectsInvalidJSON(t *testing.T) {
 		t.Fatalf("err = %v, want invalid JSON", err)
 	}
 }
+
+func TestParseSanitizesReplayErrorDiagnostics(t *testing.T) {
+	data := `{"type":"replay_error","kind":"bad\nkind\u001b","error":"no\nsuch\u0007 session"}`
+	_, err := Parse([]byte(data), testSessionID)
+	if err == nil || !strings.Contains(err.Error(), "bad kind") ||
+		!strings.Contains(err.Error(), "no such session") {
+		t.Fatalf("err = %v, want a sanitized replay error", err)
+	}
+	if strings.ContainsAny(err.Error(), "\n\r\t\x1b\x07") {
+		t.Fatalf("err = %q, want a single printable line", err)
+	}
+	data = `{"type":"replay_error","error":"ok"}`
+	if _, err := Parse([]byte(data), testSessionID); err == nil || err.Error() != "cake replay failed: ok" {
+		t.Fatalf("err = %v, want the plain replay error", err)
+	}
+}
+
+func TestParseBoundsReplayErrorDetail(t *testing.T) {
+	long := strings.Repeat("x", 4*maxDiagnosticFieldBytes)
+	data := `{"type":"replay_error","kind":"` + strings.Repeat("k", 4*maxDiagnosticFieldBytes) + `","error":"` + long + `"}`
+	_, err := Parse([]byte(data), testSessionID)
+	if err == nil {
+		t.Fatal("expected a replay error")
+	}
+	if len(err.Error()) > 2*maxDiagnosticFieldBytes+256 {
+		t.Fatalf("error length = %d, want bounded: %.120s", len(err.Error()), err)
+	}
+	if !strings.Contains(err.Error(), "(truncated)") {
+		t.Fatalf("error was not marked truncated: %.120s", err)
+	}
+}
+
+func TestParseBoundsUntrustedSessionIDsInDiagnostics(t *testing.T) {
+	huge := strings.Repeat("s", 4*maxDiagnosticFieldBytes)
+	t.Run("session mismatch", func(t *testing.T) {
+		data := `{"type":"session_meta","session_id":"` + huge + `"}`
+		_, err := Parse([]byte(data), testSessionID)
+		if err == nil || !strings.Contains(err.Error(), "not the requested") ||
+			len(err.Error()) > maxDiagnosticFieldBytes+256 || !strings.Contains(err.Error(), "(truncated)") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("task mismatch", func(t *testing.T) {
+		data := stream(
+			meta(""),
+			`{"type":"task_start","session_id":"`+huge+`","task_id":"task-one"}`,
+		)
+		_, err := Parse([]byte(data), testSessionID)
+		if err == nil || !strings.Contains(err.Error(), "task record belongs to session") ||
+			len(err.Error()) > maxDiagnosticFieldBytes+256 || !strings.Contains(err.Error(), "(truncated)") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestParseRejectsPremetaTaskFromAnotherSession(t *testing.T) {
+	other := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	data := stream(
+		`{"type":"task_start","session_id":"`+other+`","task_id":"task-one"}`,
+		meta(""),
+	)
+	_, err := Parse([]byte(data), "")
+	if err == nil || !strings.Contains(err.Error(), "task record belongs to session") ||
+		!strings.Contains(err.Error(), "replay line 1") {
+		t.Fatalf("err = %v, want a pre-meta task session mismatch", err)
+	}
+}
+
+func TestParseRejectsConflictingPremetaTaskSessions(t *testing.T) {
+	other := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	data := stream(
+		`{"type":"task_start","session_id":"`+testSessionID+`","task_id":"task-one"}`,
+		`{"type":"task_start","session_id":"`+other+`","task_id":"task-two"}`,
+		meta(""),
+	)
+	_, err := Parse([]byte(data), "")
+	if err == nil || !strings.Contains(err.Error(), "task record belongs to session") ||
+		!strings.Contains(err.Error(), "replay line 2") {
+		t.Fatalf("err = %v, want a conflicting pre-meta task error", err)
+	}
+}
+
+func TestParseAcceptsPremetaTaskForTheSameSession(t *testing.T) {
+	data := stream(
+		`{"type":"task_start","session_id":"`+testSessionID+`","task_id":"task-one"}`,
+		meta(""),
+	)
+	got, err := Parse([]byte(data), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.SessionID != testSessionID || got.LastTaskID != "task-one" {
+		t.Fatalf("Parse = %+v, want session and latest pre-meta task", got)
+	}
+}
