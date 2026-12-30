@@ -120,6 +120,105 @@ func TestLoadReuseCaptureDoesNotRetainBody(t *testing.T) {
 	}
 }
 
+func TestLoadReuseCapturePreflightEdges(t *testing.T) {
+	tests := []struct {
+		name        string
+		mutate      func(map[string]any)
+		wantDetail  string
+		wantSuccess bool
+	}{
+		{
+			name:       "wrong session id",
+			mutate:     func(capture map[string]any) { capture["session_id"] = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb" },
+			wantDetail: "different session",
+		},
+		{
+			name:       "missing task id",
+			mutate:     func(capture map[string]any) { capture["task_id"] = "" },
+			wantDetail: "no task id",
+		},
+		{
+			name:       "missing provider identity",
+			mutate:     func(capture map[string]any) { capture["provider_identity"] = nil },
+			wantDetail: "no provider model configuration",
+		},
+		{
+			name:       "unsupported backend",
+			mutate:     func(capture map[string]any) { capture["backend"] = "text_completions" },
+			wantDetail: "unsupported backend",
+		},
+		{
+			name:       "empty body",
+			mutate:     func(capture map[string]any) { setCaptureBody(capture, "") },
+			wantDetail: "no request body",
+		},
+		{
+			name: "uppercase digest",
+			mutate: func(capture map[string]any) {
+				capture["body_sha256"] = strings.ToUpper(capture["body_sha256"].(string))
+			},
+			wantSuccess: true,
+		},
+		{
+			name: "escaped messages key",
+			mutate: func(capture map[string]any) {
+				setCaptureBody(capture, `{"\u006dessages":[]}`)
+			},
+			wantSuccess: true,
+		},
+		{
+			name: "responses escaped input key",
+			mutate: func(capture map[string]any) {
+				capture["backend"] = "responses"
+				setCaptureBody(capture, `{"\u0069nput":[]}`)
+			},
+			wantSuccess: true,
+		},
+		{
+			name: "duplicate messages last array",
+			mutate: func(capture map[string]any) {
+				setCaptureBody(capture, `{"messages":null,"messages":[]}`)
+			},
+			wantSuccess: true,
+		},
+		{
+			name: "duplicate messages last null",
+			mutate: func(capture map[string]any) {
+				setCaptureBody(capture, `{"messages":[],"messages":null}`)
+			},
+			wantDetail: "messages is not an array",
+		},
+		{
+			name: "null body",
+			mutate: func(capture map[string]any) {
+				setCaptureBody(capture, `null`)
+			},
+			wantDetail: "has no messages array",
+		},
+		{
+			name: "array body",
+			mutate: func(capture map[string]any) {
+				setCaptureBody(capture, `[]`)
+			},
+			wantDetail: "not a JSON object",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cacheDir := t.TempDir()
+			writeTestCapture(t, cacheDir, test.mutate)
+			_, err := loadReuseCapture(cacheDir, testSessionID)
+			if test.wantSuccess {
+				if err != nil {
+					t.Fatalf("loadReuseCapture error = %v", err)
+				}
+				return
+			}
+			requireCaptureFailure(t, err, captureIncompatible, test.wantDetail)
+		})
+	}
+}
+
 func loadCapture(cacheDir string) error {
 	_, err := loadReuseCapture(cacheDir, testSessionID)
 	return err
