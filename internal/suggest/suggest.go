@@ -615,13 +615,17 @@ func isASCIISpace(c byte) bool {
 }
 
 func trimWrappingQuotes(text string) string {
-	if len(text) < 2 {
-		return text
+	pairs := [...][2]string{
+		{"\"", "\""},
+		{"'", "'"},
+		{"`", "`"},
+		{"“", "”"},
+		{"‘", "’"},
 	}
-	pairs := [][2]byte{{'"', '"'}, {'\'', '\''}, {'`', '`'}}
 	for _, pair := range pairs {
-		if text[0] == pair[0] && text[len(text)-1] == pair[1] {
-			return strings.TrimSpace(text[1 : len(text)-1])
+		if strings.HasPrefix(text, pair[0]) && strings.HasSuffix(text, pair[1]) &&
+			len(text) >= len(pair[0])+len(pair[1]) {
+			return strings.TrimSpace(text[len(pair[0]) : len(text)-len(pair[1])])
 		}
 	}
 	return text

@@ -22,6 +22,8 @@ func TestNormalizeSuggestionUnicodeAndControls(t *testing.T) {
 		{input: "NEXT PROMPT:  do it ", want: "do it", ok: true},
 		{input: "\"Suggestion: x\"", want: "Suggestion: x", ok: true},
 		{input: "Suggestion: \"quoted\"", want: "quoted", ok: true},
+		{input: "“Add a test.”", want: "Add a test.", ok: true},
+		{input: "‘Add a test.’", want: "Add a test.", ok: true},
 		{input: strings.Repeat("é ", 301), want: strings.TrimSpace(strings.Repeat("é ", maxSuggestionChars/2)), ok: true},
 		{input: "a\u0085b", want: "ab", ok: true},
 	}
