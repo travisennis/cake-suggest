@@ -127,6 +127,17 @@ func TestBuildResumeInstructionsCarriesTheRules(t *testing.T) {
 	}
 }
 
+func TestRunRejectsNegativeReplayLimit(t *testing.T) {
+	_, err := Run(context.Background(), Options{
+		SessionID:      testSessionID,
+		CakeBin:        "/does/not/exist",
+		MaxReplayBytes: -1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "max replay bytes") {
+		t.Fatalf("Run error = %v, want a replay-limit validation error", err)
+	}
+}
+
 func TestReuseReadiness(t *testing.T) {
 	baseSession := func() replay.Session {
 		return replay.Session{

@@ -63,7 +63,8 @@ type Options struct {
 	// ReasoningEffort cannot be applied to a reused request. A non-empty
 	// value makes the run a no-op.
 	ReasoningEffort string
-	// MaxReplayBytes bounds the replay stream read from Cake.
+	// MaxReplayBytes bounds the replay stream read from Cake. Zero uses the
+	// default; a negative value is invalid.
 	MaxReplayBytes int64
 	// DebugLog receives a content-free lifecycle line when set.
 	DebugLog io.Writer
@@ -99,6 +100,9 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	}
 	if !cakecli.ValidSessionID(options.SessionID) {
 		return Result{}, fmt.Errorf("invalid session id %q", options.SessionID)
+	}
+	if options.MaxReplayBytes < 0 {
+		return Result{}, fmt.Errorf("max replay bytes must not be negative")
 	}
 
 	binary, err := cakecli.ResolveBinary(options.CakeBin)
