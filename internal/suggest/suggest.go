@@ -542,6 +542,10 @@ func collapseSpaces(text string) string {
 			if c != ' ' || i == 0 || i == len(text)-1 || isASCIISpace(text[i-1]) {
 				clean = false
 			}
+			continue
+		}
+		if c < 0x20 || c == 0x7f {
+			clean = false
 		}
 	}
 	if clean {
@@ -553,9 +557,18 @@ func collapseSpaces(text string) string {
 	pendingSpace := false
 	if ascii {
 		for i := 0; i < len(text); {
-			for i < len(text) && isASCIISpace(text[i]) {
-				pendingSpace = true
-				i++
+			for i < len(text) {
+				c := text[i]
+				if isASCIISpace(c) {
+					pendingSpace = true
+					i++
+					continue
+				}
+				if c < 0x20 || c == 0x7f {
+					i++
+					continue
+				}
+				break
 			}
 			if i >= len(text) {
 				break
@@ -565,7 +578,8 @@ func collapseSpaces(text string) string {
 			}
 			pendingSpace = false
 			start := i
-			for i < len(text) && !isASCIISpace(text[i]) {
+			for i < len(text) && !isASCIISpace(text[i]) &&
+				text[i] >= 0x20 && text[i] != 0x7f {
 				i++
 			}
 			b.WriteString(text[start:i])
@@ -573,15 +587,20 @@ func collapseSpaces(text string) string {
 		return b.String()
 	}
 	for _, r := range text {
-		if unicode.IsSpace(r) {
+		switch {
+		case r == '\t' || r == '\n' || r == '\v' || r == '\f' || r == '\r' || r == ' ':
 			pendingSpace = true
-			continue
+		case unicode.IsControl(r):
+			// Drop control characters so a reason stays printable text.
+		case unicode.IsSpace(r):
+			pendingSpace = true
+		default:
+			if pendingSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			pendingSpace = false
+			b.WriteRune(r)
 		}
-		if pendingSpace && b.Len() > 0 {
-			b.WriteByte(' ')
-		}
-		pendingSpace = false
-		b.WriteRune(r)
 	}
 	return b.String()
 }

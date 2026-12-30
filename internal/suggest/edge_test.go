@@ -40,6 +40,16 @@ func TestOneLineCollapsesTabsAndNewlines(t *testing.T) {
 	}
 }
 
+func TestOneLineDropsControlCharacters(t *testing.T) {
+	got := oneLine("ok\x1b[31m\x00 red\x7f\u0085", 0)
+	if got != "ok[31m red" {
+		t.Fatalf("oneLine = %q, want %q", got, "ok[31m red")
+	}
+	if reason := noOpReason("bad\x1b[31m\nreason"); reason != "bad[31m reason" {
+		t.Fatalf("noOpReason = %q, want %q", reason, "bad[31m reason")
+	}
+}
+
 func TestReuseReadinessAcceptsAnEmptyCaptureProfile(t *testing.T) {
 	cacheDir := t.TempDir()
 	empty := ""
