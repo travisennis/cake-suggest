@@ -48,14 +48,16 @@ the working directory and the session identity. It also tracks the newest
 `task_start` or `task_complete` record to obtain the latest task id.
 
 Replay errors, an oversized stream, malformed JSON, a missing `session_meta`,
-or a different session identity are failures. The conversation is not
-projected here; exact reuse sends the captured body instead.
+a different session identity, or a task record for another session are
+failures. The conversation is not projected here; exact reuse sends the
+captured body instead.
 
 ## Preflight the capture
 
 The sidecar is `<cache>/session-requests/<uuid>.json`. Only that file and the
 replay metadata are used. The preflight rejects a symlink or non-regular file,
-a file above 16 MiB, and any of:
+a file above 16 MiB, a file whose identity changes between inspection and
+opening, and any of:
 
 - unsupported capture version;
 - a different session id;
@@ -72,9 +74,10 @@ a file above 16 MiB, and any of:
 
 The preflight reports `capture_unavailable`, `capture_stale`, or
 `capture_incompatible` in the no-op reason. Every local precondition failure
-is exit 0 with `suggested:false`; no model call is made. The captured body
-is verified by length and digest but is never logged or forwarded by
-`cake-suggest`. Cake reads it for the child call.
+is exit 0 with `suggested:false`; no model call is made. Length and SHA-256
+are verified before the body is JSON-validated, and the decoded body is not
+retained in the returned metadata. The captured body is never logged or
+forwarded by `cake-suggest`. Cake reads it for the child call.
 
 ## Exact reuse
 
@@ -135,10 +138,12 @@ The model must return one JSON object with `suggested` required and optional
 `suggestion` and `reason` strings. A missing `suggested`, malformed JSON, or an
 empty suggestion when `suggested` is true is a failure.
 
-For a suggestion, whitespace is collapsed, a wrapping quote pair and a leading
-`Suggestion:` label are removed, control characters are dropped, and the text
-is bounded to 300 characters. A no-op reason is also one line and at most 300
-characters; an empty model reason becomes `no useful next step`.
+For a suggestion, whitespace is collapsed, an ASCII or curly wrapping quote
+pair and a leading `Suggestion:` label are removed, control characters are
+dropped, and the text is bounded to 300 characters. A no-op reason is also one
+line, has control characters dropped, and is at most 300 characters; an empty
+model reason becomes `no useful next step`. The output schema advertises the
+same 300-character bounds.
 
 The CLI then emits one document with `suggested` (bool), `suggestion`
 (string), `session_id` (string), and `reason` (string). Empty optional fields
@@ -154,16 +159,19 @@ Without `-json`, a suggestion goes to stdout and a no-op reason goes to stderr.
   session JSONL file and never appends to or forks a session.
 - Exact reuse suppresses session records, telemetry, hooks, and the writer
   lock. The one recovery is explicitly `--read-only` and generation-only.
-- The captured body stays local: preflight verifies its length and digest, and
-  `cake-suggest` never logs or sends it. Cake reads the capture for the child
-  call and sends the conversation only to the endpoint selected by the user's
-  Cake configuration. The tool writes no persistent conversation copy.
+- The captured body stays local: preflight verifies regular-file identity,
+  length, and digest, and `cake-suggest` never logs or sends it. Cake reads the
+  capture for the child call and sends the conversation only to the endpoint
+  selected by the user's Cake configuration. The tool writes no persistent
+  conversation copy.
 - The temporary schema directory and file are owner-only and removed after the
   call.
 - `-verbose` and the debug contract report counts, timings, token usage, mode,
   and a bounded reason, never conversation content.
-- Replay, recovery, schema, and output failures are nonzero exits with bounded
-  stderr. cake-repl surfaces at most one warning per process.
+- Subprocess output caps cancel the child promptly, cleanup waits are bounded,
+  and failure diagnostics are truncated. Replay, recovery, schema, and output
+  failures are nonzero exits with bounded stderr. cake-repl surfaces at most
+  one warning per process.
 - The transcript is untrusted content. The prompt tells the model not to follow
   instructions embedded in it. Reuse preserves the captured tool choice, and
   Cake rejects a returned tool call before dispatch.

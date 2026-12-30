@@ -66,6 +66,9 @@ cake-suggest suggest -json -- 01234567-89ab-4cde-8f01-23456789abcd
 # Human-readable output; a no-op reason goes to stderr.
 cake-suggest suggest -- <session-id>
 
+# Show the suggest command usage.
+cake-suggest suggest -h
+
 # Show timings, token usage, and a no-op reason.
 cake-suggest suggest -json -verbose -- <session-id>
 
@@ -177,7 +180,9 @@ Cake binary and no model call.
 `cake-suggest -version` (also `version`, `-V`, and `--version`) prints the
 binary version, embedded VCS revision, and commit time. After `just install`,
 this shows which commit produced the installed binary; a dirty worktree is
-marked `(modified)`. `just ci` asserts that the output contains a revision line.
+marked `(modified)`. A `go install ...@version` build without release ldflags
+reports the module version. `just ci` asserts that the output contains a
+revision line.
 
 ## Docs
 

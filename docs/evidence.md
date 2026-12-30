@@ -6,6 +6,15 @@ a fake Cake process and require no real Cake binary or model call.
 
 ## Verification record
 
+- 2026-12-30 hardening and coverage verification: `just ci` and
+  `just test-race` pass after bounded diagnostics, prompt child cancellation
+  and cleanup, capture file-identity and integrity-ordering checks, replay task
+  session validation, reason sanitization and debug logging, schema/quote
+  normalization, CLI help, module-version fallback, a push/PR CI workflow, and
+  new boundary and capture-preflight tests. Two-second differential fuzz runs
+  of `FuzzSkipValueMatchesEncodingJSON` (321,541 execs) and
+  `FuzzScanStringMatchesEncodingJSON` (161,593 execs) found no divergence from
+  `encoding/json`.
 - 2026-12-23 internals rewrite verification: on an Apple M5 with Go 1.27.5,
   benchmarks against `master` (`go test ./internal/... -bench . -benchmem`
   with identical fixtures) reduced the 10-message replay parse from 49.1 µs /
