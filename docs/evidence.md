@@ -6,19 +6,26 @@ a fake Cake process and require no real Cake binary or model call.
 
 ## Verification record
 
-- 2026-12-30 real-session smoke verification: with a build from `6677ea1`,
-  `-verbose` on a session with no capture wrote no stdout and exactly two
-  stderr lines (timing plus one `capture_unavailable` reason); `-json
-  -verbose` wrote one JSON document and the timing and reason lines. For
-  stale-capture recovery, a fresh isolated real Cake session was copied to a
-  temporary `CAKE_DATA_DIR` and only the copy's `session_file_len` was changed
-  to `1`. Cake rejected direct reuse with exit 3 and `request capture stale
-  for session ...: session file is 14069 bytes but the capture was written at
-  1 bytes`; `cake-suggest suggest -json -verbose` exited 0 with `mode=resume`,
-  2,650 input and 74 output tokens, and one valid JSON document
-  (`suggested:false`: the seed prompt had no follow-up). The copied session
-  SHA-256 was unchanged before and after, no new session or telemetry files
-  were created, and original user data was untouched.
+- 2026-12-30 real-session smoke verification: using a build from `6677ea1`,
+  `cake-suggest suggest -verbose` on a real session with no capture sidecar
+  wrote no stdout and exactly two stderr lines: the timing line and one
+  `capture_unavailable` reason. Adding `-json` wrote one JSON document to
+  stdout and the timing and reason lines to stderr. For stale-capture
+  recovery, a fresh real Cake session created in an isolated temporary
+  `CAKE_DATA_DIR` was copied into a second temporary data root, and only the
+  copied capture sidecar's `session_file_len` was set to `1`. A direct Cake
+  reuse call on that fixture exited 3 with `Error: request capture stale for
+  session ...: session file is 14069 bytes but the capture was written at 1
+  bytes`. `cake-suggest suggest -json -verbose` exited 0 with `mode=resume`,
+  `tokens_in=2650`, `tokens_out=74`, and one JSON document with
+  `suggested:false`; the returned reason noted that the seed prompt only
+  asked for an "OK" reply. The copied session's SHA-256 was unchanged before
+  and after, and no new session or telemetry files appeared in the fixture;
+  the recovery commands used only the temporary data roots. An earlier
+  attempt on a copied older session reached recovery, but Cake rejected the
+  read-only resume because `system_prompt.digest` and
+  `tool_catalog_digest` had changed since session creation; the successful
+  recovery above used a fresh session created under the same Cake context.
 - 2026-12-30 follow-up verification: `just ci` and `just test-race` pass
 after a Unicode label-stripping fix (U+0130), consistent control-character
 handling in reasons, bounded and sanitized replay diagnostics, pre-meta task
