@@ -115,6 +115,12 @@ func Parse(data []byte, wantSessionID string) (Session, error) {
 			result.SessionID = rec.SessionID
 			result.WorkingDirectory = rec.WorkingDirectory
 		case "task_start", "task_complete":
+			if rec.SessionID != "" && result.SessionID != "" && rec.SessionID != result.SessionID {
+				return Session{}, fmt.Errorf(
+					"replay line %d: task record belongs to session %s, not %s",
+					lineNo, rec.SessionID, result.SessionID,
+				)
+			}
 			if rec.TaskID != "" {
 				result.LastTaskID = rec.TaskID
 			}
@@ -315,9 +321,17 @@ func buildRecord(b []byte, kind int, sessionID, workDir, taskID, errKind, errDet
 			Error: spanString(b, errDetail),
 		}
 	case recordTaskStart:
-		return record{Type: "task_start", TaskID: spanString(b, taskID)}
+		return record{
+			Type:      "task_start",
+			SessionID: spanString(b, sessionID),
+			TaskID:    spanString(b, taskID),
+		}
 	case recordTaskComplete:
-		return record{Type: "task_complete", TaskID: spanString(b, taskID)}
+		return record{
+			Type:      "task_complete",
+			SessionID: spanString(b, sessionID),
+			TaskID:    spanString(b, taskID),
+		}
 	default:
 		return record{}
 	}

@@ -29,6 +29,7 @@ func TestScanRecordMatchesEncodingJSON(t *testing.T) {
 		`{"type":"session_meta","session_id":123}`,
 		`{"type":"replay_error","kind":" oops ","error":" boom "}`,
 		`{"type":"task_start","task_id":"t1"}`,
+		`{"type":"task_start","session_id":"x","task_id":"t1"}`,
 		`{"type":"task_complete","task_id":"t2"}`,
 		`{"type":"task_start","task_id":null,"task_id":"t2"}`,
 		`{"type":"message","type":"session_meta","session_id":"x"}`,

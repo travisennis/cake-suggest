@@ -80,6 +80,18 @@ func TestParseRejectsAnotherSession(t *testing.T) {
 	}
 }
 
+func TestParseRejectsTaskRecordForAnotherSession(t *testing.T) {
+	other := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	data := stream(
+		meta(""),
+		`{"type":"task_start","session_id":"`+other+`","task_id":"task-one"}`,
+	)
+	_, err := Parse([]byte(data), testSessionID)
+	if err == nil || !strings.Contains(err.Error(), "task record belongs to session") {
+		t.Fatalf("err = %v, want a task session mismatch", err)
+	}
+}
+
 func TestParseReplayError(t *testing.T) {
 	data := `{"type":"replay_error","kind":"session_not_found","error":"no such session","exit_code":3}`
 	_, err := Parse([]byte(data), testSessionID)
