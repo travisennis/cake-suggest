@@ -1,6 +1,8 @@
 package suggest
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -80,6 +82,42 @@ func TestLoadReuseCaptureVerifiesIntegrityBeforeParsing(t *testing.T) {
 		})
 		requireCaptureFailure(t, loadCapture(cacheDir), captureIncompatible, "not valid JSON")
 	})
+}
+
+func TestLoadReuseCaptureDoesNotRetainBody(t *testing.T) {
+	cacheDir := t.TempDir()
+	capture := map[string]any{
+		"version":    captureVersion,
+		"session_id": testSessionID,
+		"task_id":    testTaskID,
+		"profile":    nil,
+		"provider_identity": map[string]any{
+			"model":        "test-model",
+			"model_config": "test-config",
+		},
+		"backend": "chat_completions",
+	}
+	setCaptureBody(capture, `{"messages":[{"role":"system","content":"captured"}]}`)
+	encoded, err := json.Marshal(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An escaped key forces the slow decoding path.
+	encoded = bytes.Replace(encoded, []byte(`"version":`), []byte(`"vers\u0069on":`), 1)
+	dir := filepath.Join(cacheDir, "session-requests")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, testSessionID+".json"), encoded, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadReuseCapture(cacheDir, testSessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Body != "" {
+		t.Fatalf("loaded capture retained a %d byte body", len(loaded.Body))
+	}
 }
 
 func loadCapture(cacheDir string) error {

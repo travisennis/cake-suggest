@@ -134,6 +134,7 @@ func loadReuseCapture(cacheDir, sessionID string) (*reuseCapture, error) {
 			return nil, incompatibleCapture("capture has no request body")
 		}
 		body = []byte(capture.Body)
+		capture.Body = ""
 	}
 
 	if uint64(len(body)) != capture.BodyLen {
