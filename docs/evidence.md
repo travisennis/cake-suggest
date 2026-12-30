@@ -26,6 +26,16 @@ a fake Cake process and require no real Cake binary or model call.
   read-only resume because `system_prompt.digest` and
   `tool_catalog_digest` had changed since session creation; the successful
   recovery above used a fresh session created under the same Cake context.
+- 2026-12-30 rebuilt-binary smoke rerun: after rebuilding from `4b4f9a3`,
+  `cake-suggest suggest -verbose` on the no-capture session again emitted no
+  stdout and one `capture_unavailable` reason line. A fresh isolated real
+  session copy (13,933 bytes; only the copied capture's `session_file_len`
+  set to `1`) again triggered Cake's exit-3 stale-length rejection, and
+  `cake-suggest suggest -json -verbose` exited 0 with `mode=resume`,
+  `tokens_in=5598`, `tokens_out=81`, `cached_tokens=4864`, and one JSON
+  document with `suggested:false` that passed the output-contract check. The
+  copied session's SHA-256 was unchanged, and the temporary data roots were
+  removed.
 - 2026-12-30 follow-up verification: `just ci` and `just test-race` pass
 after a Unicode label-stripping fix (U+0130), consistent control-character
 handling in reasons, bounded and sanitized replay diagnostics, pre-meta task
