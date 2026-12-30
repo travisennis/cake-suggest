@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -29,6 +30,9 @@ const (
 	maxStderrBytes = 8 << 10
 	// maxDiagnosticBytes bounds any subprocess detail placed in an error.
 	maxDiagnosticBytes = 2 << 10
+	// childWaitDelay bounds how long a command waits for inherited I/O pipes
+	// after the process exits or its context is canceled.
+	childWaitDelay = time.Second
 )
 
 // ResolveBinary returns the Cake executable to use. An explicit path or a
@@ -128,6 +132,7 @@ func Replay(ctx context.Context, options ReplayOptions) ([]byte, error) {
 		"--output-format", "stream-json",
 		"replay", options.SessionID,
 	)
+	cmd.WaitDelay = childWaitDelay
 	if options.DataDir != "" {
 		cmd.Env = environmentWith("CAKE_DATA_DIR", options.DataDir)
 	}
@@ -321,6 +326,7 @@ func runSuggestionCompletion(
 	)
 
 	cmd := exec.CommandContext(ctx, options.binary, args...)
+	cmd.WaitDelay = childWaitDelay
 	if options.workingDirectory != "" {
 		cmd.Dir = options.workingDirectory
 	}
