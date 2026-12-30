@@ -14,26 +14,25 @@ an existing Cake session. It is the external suggester behind cake-repl's
   supplies the session id, working directory, and latest task id.
 - The normal model path is exact request reuse:
   `--resume <uuid> --reuse-last-request --output-format json
-  --output-schema <temp> [-model ...] [-profile ...] -`, with the suggestion
+  --output-schema <temp> [--model ...] [--profile ...] -`, with the suggestion
   instructions on stdin. Include the output schema in those instructions: a
   reused body bypasses Cake's usual output-schema context. `--reuse-last-request`
   implies `--read-only`; do not pass both. Do not pass `--tool-choice`: Cake
   preserves the captured request's choice and rejects a returned tool call
   before dispatch. Do not pass `--system-prompt`, `--no-tools`, `--no-skills`,
   or `--no-session`; each hides the stored request or changes the prompt prefix.
-- One recovery is allowed: when Cake exits `3` with `request capture stale`
-  after an otherwise-ready capture, retry exactly once with
+- One recovery is allowed: when Cake exits `3` with `request capture stale for
+  session` after an otherwise-ready capture, retry exactly once with
   `--resume <uuid> --read-only --tool-choice none --output-format json
-  --output-schema <temp> [-model ...] [-profile ...] -`. Rebuild the
+  --output-schema <temp> [--model ...] [--profile ...] -`. Rebuild the
   instructions for that run; Cake supplies its normal output-schema context.
   Do not retry reuse, and do not fall back for a missing or incompatible
   capture, a model/profile mismatch, or a non-empty `--reasoning-effort` (each
   remains a typed no-op). No transcript excerpt, tool-less call, isolated
-  config root, or second retry. The 2026-11-24 rule still applies elsewhere: a
-  rebuilt request answers a different question and costs a full request. A
-  stale capture is the narrow case where Cake has already proved the exact
-  request no longer matches the session, and a best-effort suggestion is more
-  useful than the warning.
+  config root, or second retry. A rebuilt request answers a different question
+  and costs a full request; the stale capture is the narrow case where Cake has
+  proved the exact request no longer matches the session, and a best-effort
+  suggestion is more useful than the warning.
 - Preflight reuse from `<cache>/session-requests/<uuid>.json` using only that
   sidecar and the replay metadata. Verify the version, session id, body length
   and digest, backend, provider model configuration, profile, latest task id,
@@ -43,8 +42,9 @@ an existing Cake session. It is the external suggester behind cake-repl's
   recovered. Never log or forward the captured body from this tool. Cake still
   revalidates the exact session length, current provider identity, and profile
   at call time.
-- Never append to a session or fork one. The only normal resume is the single
-  stale-capture recovery above; it must remain read-only and generation-only.
+- Never append to a session or fork one. The only rebuilt resume is the single
+  stale-capture recovery above; both completion paths stay read-only and
+  generation-only.
 - Never pass `--model` or `--profile` on the reuse path unless it matches the
   capture. Cake refuses to switch a session's model. Never pass
   `--reasoning-effort` on reuse; Cake rejects request-shaping overrides, so a
@@ -75,8 +75,8 @@ helper.
 
 ## Workflow
 
-- The initiative and project docs are the plan. Do not create tasks, issues,
-  or ADRs for this work; record follow-ups in the owning initiative README.
+- The project docs are the plan. Do not create tasks, issues, or ADRs; record
+  follow-ups in the relevant project doc.
 - Use Conventional Commits; `just hooks` installs the commit-msg hook.
 - Run `just ci` before calling a change complete.
 
