@@ -70,7 +70,23 @@ func loadReuseCapture(cacheDir, sessionID string) (*reuseCapture, error) {
 		return nil, unavailableCapture("cannot open request capture: %v", err)
 	}
 	defer func() { _ = file.Close() }()
-	data, err := readCaptureFile(file, info.Size())
+	opened, err := file.Stat()
+	if err != nil {
+		return nil, unavailableCapture("cannot inspect opened request capture: %v", err)
+	}
+	if !opened.Mode().IsRegular() {
+		return nil, incompatibleCapture("request capture is not a regular file")
+	}
+	if !os.SameFile(info, opened) {
+		return nil, incompatibleCapture("request capture changed while opening")
+	}
+	if opened.Size() > int64(maxCaptureBytes) {
+		return nil, incompatibleCapture(
+			"request capture is %d bytes, above the %d byte limit",
+			opened.Size(), maxCaptureBytes,
+		)
+	}
+	data, err := readCaptureFile(file, opened.Size())
 	if err != nil {
 		return nil, unavailableCapture("cannot read request capture: %v", err)
 	}
