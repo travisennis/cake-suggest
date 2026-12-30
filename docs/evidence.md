@@ -6,6 +6,19 @@ a fake Cake process and require no real Cake binary or model call.
 
 ## Verification record
 
+- 2026-12-30 real-session smoke verification: with a build from `6677ea1`,
+  `-verbose` on a session with no capture wrote no stdout and exactly two
+  stderr lines (timing plus one `capture_unavailable` reason); `-json
+  -verbose` wrote one JSON document and the timing and reason lines. For
+  stale-capture recovery, a fresh isolated real Cake session was copied to a
+  temporary `CAKE_DATA_DIR` and only the copy's `session_file_len` was changed
+  to `1`. Cake rejected direct reuse with exit 3 and `request capture stale
+  for session ...: session file is 14069 bytes but the capture was written at
+  1 bytes`; `cake-suggest suggest -json -verbose` exited 0 with `mode=resume`,
+  2,650 input and 74 output tokens, and one valid JSON document
+  (`suggested:false`: the seed prompt had no follow-up). The copied session
+  SHA-256 was unchanged before and after, no new session or telemetry files
+  were created, and original user data was untouched.
 - 2026-12-30 follow-up verification: `just ci` and `just test-race` pass
 after a Unicode label-stripping fix (U+0130), consistent control-character
 handling in reasons, bounded and sanitized replay diagnostics, pre-meta task
