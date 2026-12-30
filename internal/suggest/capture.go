@@ -100,6 +100,17 @@ func loadReuseCapture(cacheDir, sessionID string) (*reuseCapture, error) {
 	if !fast {
 		var slow reuseCapture
 		if err := json.Unmarshal(data, &slow); err != nil {
+			var typeErr *json.UnmarshalTypeError
+			if errors.As(err, &typeErr) {
+				if typeErr.Field != "" {
+					return nil, incompatibleCapture(
+						"request capture field %q has the wrong type", typeErr.Field,
+					)
+				}
+				return nil, incompatibleCapture(
+					"request capture is valid JSON but not a capture object",
+				)
+			}
 			return nil, incompatibleCapture("request capture is not valid JSON: %v", err)
 		}
 		capture = slow

@@ -20,6 +20,9 @@ func TestNormalizeSuggestionUnicodeAndControls(t *testing.T) {
 		{input: "a\vb", want: "ab", ok: true},
 		{input: "a\x1b\x7fb", want: "ab", ok: true},
 		{input: "NEXT PROMPT:  do it ", want: "do it", ok: true},
+		{input: "NEXT MESSAGE: do it", want: "do it", ok: true},
+		{input: "Suggest\u0130on: Add a test.", want: "Add a test.", ok: true},
+		{input: "Suggest\u0130on:", want: "", ok: false},
 		{input: "\"Suggestion: x\"", want: "Suggestion: x", ok: true},
 		{input: "Suggestion: \"quoted\"", want: "quoted", ok: true},
 		{input: "“Add a test.”", want: "Add a test.", ok: true},
@@ -46,6 +49,9 @@ func TestOneLineDropsControlCharacters(t *testing.T) {
 	got := oneLine("ok\x1b[31m\x00 red\x7f\u0085", 0)
 	if got != "ok[31m red" {
 		t.Fatalf("oneLine = %q, want %q", got, "ok[31m red")
+	}
+	if got := oneLine("a\vb\fc", 0); got != "abc" {
+		t.Fatalf("oneLine(vertical tab/form feed) = %q, want %q", got, "abc")
 	}
 	if reason := noOpReason("bad\x1b[31m\nreason"); reason != "bad[31m reason" {
 		t.Fatalf("noOpReason = %q, want %q", reason, "bad[31m reason")

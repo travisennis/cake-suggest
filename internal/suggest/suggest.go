@@ -485,43 +485,31 @@ func normalizeText(text string) string {
 }
 
 func stripSuggestionLabel(text string) string {
-	probe := len(text)
-	if probe > 13 {
-		probe = 13
-	}
-	for i := 0; i < probe; i++ {
-		if text[i] >= utf8.RuneSelf {
-			lower := strings.ToLower(text)
-			for _, prefix := range [...]string{"suggestion:", "next prompt:", "next message:"} {
-				if strings.HasPrefix(lower, prefix) {
-					return strings.TrimSpace(text[len(prefix):])
-				}
-			}
-			return text
-		}
-	}
 	for _, prefix := range [...]string{"suggestion:", "next prompt:", "next message:"} {
-		if hasPrefixFoldASCII(text, prefix) {
-			return strings.TrimSpace(text[len(prefix):])
+		if rest, ok := trimFoldPrefix(text, prefix); ok {
+			return strings.TrimSpace(rest)
 		}
 	}
 	return text
 }
 
-func hasPrefixFoldASCII(text, prefix string) bool {
-	if len(text) < len(prefix) {
-		return false
-	}
-	for i := 0; i < len(prefix); i++ {
-		c := text[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
+// trimFoldPrefix reports whether text starts with prefix under Unicode simple
+// case folding and returns the text after the matched runes. Matching rune by
+// rune keeps the byte cut correct when a non-ASCII rune lowercases to an ASCII
+// letter, as U+0130 (İ) does.
+func trimFoldPrefix(text, prefix string) (string, bool) {
+	i := 0
+	for _, want := range prefix {
+		if i >= len(text) {
+			return "", false
 		}
-		if c != prefix[i] {
-			return false
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if unicode.ToLower(r) != want {
+			return "", false
 		}
+		i += size
 	}
-	return true
+	return text[i:], true
 }
 
 // oneLine collapses Unicode whitespace runs to single ASCII spaces and bounds
@@ -597,7 +585,7 @@ func collapseSpaces(text string) string {
 	}
 	for _, r := range text {
 		switch {
-		case r == '\t' || r == '\n' || r == '\v' || r == '\f' || r == '\r' || r == ' ':
+		case r == '\t' || r == '\n' || r == '\r' || r == ' ':
 			pendingSpace = true
 		case unicode.IsControl(r):
 			// Drop control characters so a reason stays printable text.
@@ -615,7 +603,11 @@ func collapseSpaces(text string) string {
 }
 
 func isASCIISpace(c byte) bool {
-	return c == ' ' || (c >= '\t' && c <= '\r')
+	switch c {
+	case ' ', '\t', '\n', '\r':
+		return true
+	}
+	return false
 }
 
 func trimWrappingQuotes(text string) string {

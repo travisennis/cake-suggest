@@ -179,6 +179,11 @@ func TestReuseReadiness(t *testing.T) {
 			wantKind:      captureIncompatible,
 		},
 		{
+			name:           "requested model match",
+			mutateOptions:  func(options *Options) { options.Model = "test-config" },
+			wantWorkingDir: true,
+		},
+		{
 			name:           "profile match",
 			mutateCapture:  func(capture map[string]any) { capture["profile"] = "concise" },
 			mutateOptions:  func(options *Options) { options.Profile = "concise" },
@@ -233,6 +238,10 @@ func TestReuseReadiness(t *testing.T) {
 			name:          "missing working directory",
 			mutateSession: func(session *replay.Session) { session.WorkingDirectory = "" },
 		},
+		{
+			name:          "relative working directory",
+			mutateSession: func(session *replay.Session) { session.WorkingDirectory = "relative/path" },
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -266,8 +275,105 @@ func TestReuseReadiness(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if test.wantWorkingDir && plan.WorkingDirectory != session.WorkingDirectory {
-				t.Fatalf("working directory = %q, want %q", plan.WorkingDirectory, session.WorkingDirectory)
+			if test.wantWorkingDir {
+				if plan.WorkingDirectory != session.WorkingDirectory {
+					t.Fatalf("working directory = %q, want %q", plan.WorkingDirectory, session.WorkingDirectory)
+				}
+			} else if plan.WorkingDirectory != "" {
+				t.Fatalf("working directory = %q, want empty", plan.WorkingDirectory)
+			}
+		})
+	}
+}
+
+func TestReuseWorkingDirectoryRejectsNonDirectories(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, test := range []struct{ name, path, want string }{
+		{name: "empty", path: "", want: ""},
+		{name: "relative", path: "relative/path", want: ""},
+		{name: "missing", path: filepath.Join(t.TempDir(), "missing"), want: ""},
+		{name: "file", path: file, want: ""},
+		{name: "directory", path: dir, want: dir},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := reuseWorkingDirectory(test.path); got != test.want {
+				t.Fatalf("reuseWorkingDirectory(%q) = %q, want %q", test.path, got, test.want)
+			}
+		})
+	}
+}
+
+func TestDocumentFrom(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr string
+		want    Document
+	}{
+		{
+			name: "normalizes and overrides session id",
+			raw:  `{"suggested":true,"suggestion":"  Suggestion: \"Add a test.\"  ","session_id":"model-supplied","extra":true}`,
+			want: Document{Suggested: true, Suggestion: "Add a test.", SessionID: testSessionID},
+		},
+		{
+			name:    "rejects an empty suggestion",
+			raw:     `{"suggested":true,"suggestion":"   "}`,
+			wantErr: "empty suggestion",
+		},
+		{
+			name:    "rejects a quotes-only suggestion",
+			raw:     `{"suggested":true,"suggestion":"\"\""}`,
+			wantErr: "empty suggestion",
+		},
+		{
+			name: "defaults an empty no-op reason",
+			raw:  `{"suggested":false,"reason":"  "}`,
+			want: Document{Suggested: false, SessionID: testSessionID, Reason: "no useful next step"},
+		},
+		{
+			name: "sanitizes a no-op reason",
+			raw:  `{"suggested":false,"reason":"line one\nline two\u001b[31m"}`,
+			want: Document{Suggested: false, SessionID: testSessionID, Reason: "line one line two[31m"},
+		},
+		{
+			name: "bounds a no-op reason",
+			raw:  `{"suggested":false,"reason":"` + strings.Repeat("r", maxReasonChars+50) + `"}`,
+			want: Document{Suggested: false, SessionID: testSessionID, Reason: strings.Repeat("r", maxReasonChars)},
+		},
+		{
+			name:    "rejects invalid json",
+			raw:     `not json`,
+			wantErr: "decode suggestion document",
+		},
+		{
+			name:    "rejects missing suggested",
+			raw:     `{"suggestion":"x"}`,
+			wantErr: "no suggested field",
+		},
+		{
+			name:    "rejects non-boolean suggested",
+			raw:     `{"suggested":"yes"}`,
+			wantErr: "decode suggestion document",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := documentFrom(test.raw, testSessionID)
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("documentFrom error = %v, want %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got != test.want {
+				t.Fatalf("documentFrom = %+v, want %+v", got, test.want)
 			}
 		})
 	}
@@ -352,6 +458,113 @@ esac
 	if !strings.Contains(log.String(), "mode=resume") {
 		t.Errorf("debug log does not report resume mode: %s", log.String())
 	}
+}
+
+func writeRecoveryScript(t *testing.T) string {
+	t.Helper()
+	script := filepath.Join(t.TempDir(), "fake-cake")
+	body := `#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$FAKE_CALLS"
+case " $* " in
+  *" replay "*)
+    printf '{"type":"session_meta","format_version":4,"session_id":"%s","working_directory":"%s"}\n' "$FAKE_SESSION_ID" "$FAKE_WORKING_DIR"
+    printf '{"type":"task_start","session_id":"%s","task_id":"%s"}\n' "$FAKE_SESSION_ID" "$FAKE_TASK_ID"
+    ;;
+  *" --reuse-last-request "*)
+    cat >/dev/null
+    printf '%s\n' "$FAKE_REUSE_STDERR" >&2
+    exit "$FAKE_REUSE_EXIT"
+    ;;
+  *" --read-only "*)
+    cat >/dev/null
+    if [ -n "${FAKE_RESUME_COMPLETION:-}" ]; then
+      printf '%s\n' "$FAKE_RESUME_COMPLETION"
+      exit 0
+    fi
+    printf '%s\n' "$FAKE_RESUME_STDERR" >&2
+    exit "$FAKE_RESUME_EXIT"
+    ;;
+  *)
+    printf 'unexpected args: %s\n' "$*" >&2
+    exit 2
+    ;;
+esac
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("FAKE_CALLS", filepath.Join(t.TempDir(), "calls"))
+	t.Setenv("FAKE_SESSION_ID", testSessionID)
+	t.Setenv("FAKE_TASK_ID", testTaskID)
+	t.Setenv("FAKE_WORKING_DIR", t.TempDir())
+	t.Setenv("FAKE_RESUME_COMPLETION", "")
+	t.Setenv("FAKE_RESUME_STDERR", "")
+	t.Setenv("FAKE_RESUME_EXIT", "2")
+	return script
+}
+
+func TestRunStaleRecoveryFailureIsFinal(t *testing.T) {
+	script := writeRecoveryScript(t)
+	cacheDir := t.TempDir()
+	writeTestCapture(t, cacheDir, nil)
+	t.Setenv("FAKE_REUSE_EXIT", "3")
+	t.Setenv("FAKE_REUSE_STDERR", "Error: request capture stale for session "+testSessionID+": session file is 200 bytes but the capture was written at 100 bytes")
+	t.Setenv("FAKE_RESUME_EXIT", "1")
+	t.Setenv("FAKE_RESUME_STDERR", "resume provider down")
+
+	_, err := Run(context.Background(), Options{
+		CakeBin:   script,
+		DataDir:   cacheDir,
+		SessionID: testSessionID,
+	})
+	if err == nil || !strings.Contains(err.Error(), "stale capture recovery failed") ||
+		!strings.Contains(err.Error(), "resume provider down") {
+		t.Fatalf("Run error = %v, want the final recovery failure", err)
+	}
+	calls := readCallLines(t, os.Getenv("FAKE_CALLS"))
+	if len(calls) != 3 {
+		t.Fatalf("got %d Cake calls, want replay, reuse, and one recovery: %v", len(calls), calls)
+	}
+	if !strings.Contains(calls[2], " --read-only ") || !strings.Contains(calls[2], " --tool-choice none ") {
+		t.Fatalf("third call is not the read-only recovery: %s", calls[2])
+	}
+}
+
+func TestRunNonStaleRejectionDoesNotRecover(t *testing.T) {
+	script := writeRecoveryScript(t)
+	cacheDir := t.TempDir()
+	writeTestCapture(t, cacheDir, nil)
+	t.Setenv("FAKE_REUSE_EXIT", "3")
+	t.Setenv("FAKE_REUSE_STDERR", "Error: request capture incompatible for session "+testSessionID+": provider identity changed")
+
+	_, err := Run(context.Background(), Options{
+		CakeBin:   script,
+		DataDir:   cacheDir,
+		SessionID: testSessionID,
+	})
+	if err == nil || !strings.Contains(err.Error(), "request reuse failed") ||
+		strings.Contains(err.Error(), "recovery") {
+		t.Fatalf("Run error = %v, want a non-stale reuse failure", err)
+	}
+	calls := readCallLines(t, os.Getenv("FAKE_CALLS"))
+	if len(calls) != 2 {
+		t.Fatalf("got %d Cake calls, want replay and reuse only: %v", len(calls), calls)
+	}
+	for _, call := range calls {
+		if strings.Contains(call, " --read-only ") {
+			t.Fatalf("non-stale rejection ran a recovery: %s", call)
+		}
+	}
+}
+
+func readCallLines(t *testing.T, path string) []string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Split(strings.TrimSpace(string(data)), "\n")
 }
 
 func TestLogResultReportsCachedTokens(t *testing.T) {

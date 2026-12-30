@@ -219,6 +219,30 @@ func TestLoadReuseCapturePreflightEdges(t *testing.T) {
 	}
 }
 
+func TestLoadReuseCaptureDecodeDiagnostics(t *testing.T) {
+	tests := []struct {
+		name       string
+		content    string
+		wantDetail string
+	}{
+		{name: "array root", content: `[]`, wantDetail: "not a capture object"},
+		{name: "scalar root", content: `"x"`, wantDetail: "not a capture object"},
+		{name: "wrong field type", content: `{"profile":123}`, wantDetail: `field "profile" has the wrong type`},
+		{name: "malformed json", content: `{`, wantDetail: "not valid JSON"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cacheDir := t.TempDir()
+			dir := filepath.Join(cacheDir, "session-requests")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			writeCaptureJSON(t, filepath.Join(dir, testSessionID+".json"), test.content)
+			requireCaptureFailure(t, loadCapture(cacheDir), captureIncompatible, test.wantDetail)
+		})
+	}
+}
+
 func loadCapture(cacheDir string) error {
 	_, err := loadReuseCapture(cacheDir, testSessionID)
 	return err
