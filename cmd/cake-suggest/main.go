@@ -11,6 +11,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -58,6 +59,7 @@ func usage() {
 
 Usage:
   cake-suggest suggest [flags] -- <session-id>
+  cake-suggest suggest -h | --help
   cake-suggest version | -version | -V | --version
   cake-suggest help | -h | --help
 
@@ -109,6 +111,7 @@ Examples:
 func commandSuggest(args []string) int {
 	fs := flag.NewFlagSet("suggest", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	fs.Usage = func() {}
 	var (
 		cakeBin         string
 		dataDir         string
@@ -130,6 +133,10 @@ func commandSuggest(args []string) int {
 	fs.BoolVar(&jsonOut, "json", false, "emit one JSON document")
 	fs.BoolVar(&verbose, "verbose", false, "print timings and usage on stderr")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			usage()
+			return 0
+		}
 		return 2
 	}
 	if fs.NArg() != 1 {

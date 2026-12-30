@@ -612,6 +612,32 @@ func TestSuggestSanitizesTheModelText(t *testing.T) {
 	}
 }
 
+func TestSuggestHelp(t *testing.T) {
+	for _, arg := range []string{"-h", "--help"} {
+		t.Run(arg, func(t *testing.T) {
+			code, stdout, stderr := captureOutput(t, func() int {
+				return runCLI([]string{"suggest", arg})
+			})
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0; stderr: %s", code, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("help wrote stdout: %q", stdout)
+			}
+			if !strings.Contains(stderr, "Usage:") || !strings.Contains(stderr, "Flags:") {
+				t.Fatalf("help output is missing the usage text: %s", stderr)
+			}
+		})
+	}
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{"suggest", "-not-a-flag"})
+	})
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "flag provided but not defined") {
+		t.Fatalf("invalid flag: code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
 func TestSuggestRequiresOneValidSessionID(t *testing.T) {
 	tests := []struct {
 		name string
