@@ -203,7 +203,6 @@ printf '%s\n' '{"result":"{\"suggested\":true,\"suggestion\":\"Add a test.\"}","
 		WorkingDirectory: workingDir,
 		Model:            "test-config",
 		Profile:          "concise",
-		ReasoningEffort:  "high",
 		OutputSchema:     `{"type":"object"}`,
 		Instructions:     "suggestion instructions",
 	})
@@ -223,7 +222,6 @@ printf '%s\n' '{"result":"{\"suggested\":true,\"suggestion\":\"Add a test.\"}","
 		"--output-schema",
 		"--model\ntest-config",
 		"--profile\nconcise",
-		"--reasoning-effort\nhigh",
 		"\n-",
 	} {
 		if !strings.Contains(args, want) {
@@ -231,7 +229,8 @@ printf '%s\n' '{"result":"{\"suggested\":true,\"suggestion\":\"Add a test.\"}","
 		}
 	}
 	for _, forbidden := range []string{
-		"--reuse-last-request", "--no-session", "--no-tools", "--no-skills", "--system-prompt",
+		"--reuse-last-request", "--reasoning-effort", "--no-session", "--no-tools",
+		"--no-skills", "--system-prompt",
 	} {
 		if strings.Contains(args, forbidden) {
 			t.Errorf("args must not contain %q:\n%s", forbidden, args)

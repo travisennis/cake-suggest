@@ -216,7 +216,6 @@ type ResumeOptions struct {
 	WorkingDirectory string
 	Model            string
 	Profile          string
-	ReasoningEffort  string
 	OutputSchema     string
 	Instructions     string
 }
@@ -278,9 +277,6 @@ func Resume(ctx context.Context, options ResumeOptions) (string, Usage, error) {
 	}
 	if options.Profile != "" {
 		args = append(args, "--profile", options.Profile)
-	}
-	if options.ReasoningEffort != "" {
-		args = append(args, "--reasoning-effort", options.ReasoningEffort)
 	}
 	return runSuggestionCompletion(ctx, suggestionCompletion{
 		binary:           options.Binary,

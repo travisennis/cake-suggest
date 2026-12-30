@@ -313,7 +313,6 @@ func resumeSuggestion(
 		WorkingDirectory: plan.WorkingDirectory,
 		Model:            options.Model,
 		Profile:          options.Profile,
-		ReasoningEffort:  options.ReasoningEffort,
 		OutputSchema:     outputSchema(),
 		Instructions:     buildResumeInstructions(),
 	})
