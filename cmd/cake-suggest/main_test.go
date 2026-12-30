@@ -45,7 +45,10 @@ func fakeCakeMain(args []string) int {
 		return fakeReplay(args)
 	}
 	if hasArg(args, "--reuse-last-request") {
-		return fakeReuse(args)
+		return fakeCompletion(args, "FAKE_REUSE")
+	}
+	if hasArg(args, "--read-only") {
+		return fakeCompletion(args, "FAKE_RESUME")
 	}
 	fmt.Fprintln(os.Stderr, "fake cake: unexpected invocation")
 	return 2
@@ -69,17 +72,18 @@ func fakeReplay(args []string) int {
 	return 0
 }
 
-func fakeReuse(args []string) int {
-	if path := os.Getenv("FAKE_REUSE_ARGS_FILE"); path != "" {
+func fakeCompletion(args []string, envPrefix string) int {
+	env := func(name string) string { return os.Getenv(envPrefix + "_" + name) }
+	if path := env("ARGS_FILE"); path != "" {
 		writeFile(path, strings.Join(args, "\n"))
 	}
-	if path := os.Getenv("FAKE_REUSE_STDIN_FILE"); path != "" {
+	if path := env("STDIN_FILE"); path != "" {
 		body, _ := io.ReadAll(os.Stdin)
 		writeFile(path, string(body))
 	} else {
 		_, _ = io.Copy(io.Discard, os.Stdin)
 	}
-	if path := os.Getenv("FAKE_REUSE_CWD_FILE"); path != "" {
+	if path := env("CWD_FILE"); path != "" {
 		cwd, err := os.Getwd()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "fake cake: getwd:", err)
@@ -87,18 +91,18 @@ func fakeReuse(args []string) int {
 		}
 		writeFile(path, cwd)
 	}
-	if path := os.Getenv("FAKE_REUSE_SCHEMA_FILE"); path != "" {
+	if path := env("SCHEMA_FILE"); path != "" {
 		copyFlagFile(args, "--output-schema", path)
 	}
-	if path := os.Getenv("FAKE_REUSE_DATA_DIR_FILE"); path != "" {
+	if path := env("DATA_DIR_FILE"); path != "" {
 		writeFile(path, os.Getenv("CAKE_DATA_DIR"))
 	}
-	if raw := os.Getenv("FAKE_REUSE_EXIT"); raw != "" {
+	if raw := env("EXIT"); raw != "" {
 		code, _ := strconv.Atoi(raw)
-		fmt.Fprint(os.Stderr, os.Getenv("FAKE_REUSE_STDERR"))
+		fmt.Fprint(os.Stderr, env("STDERR"))
 		return code
 	}
-	if completion := os.Getenv("FAKE_REUSE_COMPLETION"); completion != "" {
+	if completion := env("COMPLETION"); completion != "" {
 		fmt.Print(completion)
 		return 0
 	}
@@ -612,6 +616,243 @@ func TestSuggestSanitizesTheModelText(t *testing.T) {
 	}
 }
 
+func TestSuggestPrintsHumanSuggestion(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	documentEnv(t, map[string]any{
+		"suggested":  true,
+		"suggestion": "Add a test for the retry path.",
+	})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{"suggest", "-cake-bin", fake, "-data-dir", temp, "--", testID})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	if stdout != "Add a test for the retry path.\n" {
+		t.Fatalf("stdout = %q, want the suggestion line", stdout)
+	}
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want empty", stderr)
+	}
+}
+
+func TestSuggestVerboseNonJSONNoOpPrintsReasonOnce(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	documentEnv(t, map[string]any{
+		"suggested": false,
+		"reason":    "The work is complete.",
+	})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{"suggest", "-verbose", "-cake-bin", fake, "-data-dir", temp, "--", testID})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("no-op wrote stdout: %q", stdout)
+	}
+	if got := strings.Count(stderr, "The work is complete."); got != 1 {
+		t.Fatalf("verbose no-op reason printed %d times, want once: %s", got, stderr)
+	}
+	if !strings.Contains(stderr, "mode=reuse") {
+		t.Fatalf("verbose output does not report the mode: %s", stderr)
+	}
+}
+
+func TestSuggestReportsStdoutWriteFailure(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	documentEnv(t, map[string]any{
+		"suggested":  true,
+		"suggestion": "Add a test for the retry path.",
+	})
+	path := filepath.Join(t.TempDir(), "read-only-stdout")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	readOnly, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = readOnly.Close() }()
+
+	code, stderr := captureWithStdout(t, readOnly, func() int {
+		return runCLI([]string{"suggest", "-cake-bin", fake, "-data-dir", temp, "--", testID})
+	})
+	if code != 1 || !strings.Contains(stderr, "write result") {
+		t.Fatalf("suggestion write failure: code=%d stderr=%q", code, stderr)
+	}
+
+	code, stderr = captureWithStdout(t, readOnly, func() int {
+		return runCLI([]string{"version"})
+	})
+	if code != 1 || !strings.Contains(stderr, "write version") {
+		t.Fatalf("version write failure: code=%d stderr=%q", code, stderr)
+	}
+}
+
+func captureWithStdout(t *testing.T, stdout *os.File, run func() int) (int, string) {
+	t.Helper()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	errRead, errWrite, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout, os.Stderr = stdout, errWrite
+	done := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(errRead)
+		done <- string(data)
+	}()
+	code := run()
+	_ = errWrite.Close()
+	os.Stdout, os.Stderr = oldOut, oldErr
+	stderr := <-done
+	_ = errRead.Close()
+	return code, stderr
+}
+
+func TestSuggestRecoversAStaleCaptureOnce(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	reuseArgs := filepath.Join(temp, "reuse-args")
+	resumeArgs := filepath.Join(temp, "resume-args")
+	resumeStdin := filepath.Join(temp, "resume-stdin")
+	resumeSchema := filepath.Join(temp, "resume-schema")
+	t.Setenv("FAKE_REUSE_ARGS_FILE", reuseArgs)
+	t.Setenv("FAKE_REUSE_EXIT", "3")
+	t.Setenv("FAKE_REUSE_STDERR", "Error: request capture stale for session "+testID+
+		": session file is 200 bytes but the capture was written at 100 bytes")
+	t.Setenv("FAKE_RESUME_ARGS_FILE", resumeArgs)
+	t.Setenv("FAKE_RESUME_STDIN_FILE", resumeStdin)
+	t.Setenv("FAKE_RESUME_SCHEMA_FILE", resumeSchema)
+	documentEnv(t, map[string]any{
+		"suggested":  true,
+		"suggestion": "Add a regression test.",
+	})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{
+			"suggest", "-json", "-verbose",
+			"-cake-bin", fake, "-data-dir", temp, "--", testID,
+		})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	var doc suggest.Document
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("invalid result JSON: %v\n%s", err, stdout)
+	}
+	if !doc.Suggested || doc.Suggestion != "Add a regression test." || doc.SessionID != testID {
+		t.Fatalf("unexpected document: %+v", doc)
+	}
+	if _, err := os.Stat(reuseArgs); err != nil {
+		t.Fatalf("reuse was not attempted: %v", err)
+	}
+	if _, err := os.Stat(resumeArgs); err != nil {
+		t.Fatalf("stale recovery did not run: %v", err)
+	}
+	args := readFile(t, resumeArgs)
+	for _, want := range []string{
+		"--resume\n" + testID,
+		"--read-only",
+		"--tool-choice\nnone",
+		"--output-format\njson",
+		"--output-schema",
+		"\n-",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("resume args do not contain %q:\n%s", want, args)
+		}
+	}
+	for _, forbidden := range []string{"--reuse-last-request", "--reasoning-effort"} {
+		if strings.Contains(args, forbidden) {
+			t.Errorf("resume args must not contain %q:\n%s", forbidden, args)
+		}
+	}
+	stdin := readFile(t, resumeStdin)
+	if !strings.Contains(stdin, "END OF SUGGESTION REQUEST") || strings.Contains(stdin, "reused request") ||
+		strings.Contains(stdin, "$schema") {
+		t.Errorf("resume stdin does not match the rebuilt-request instructions:\n%s", stdin)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal([]byte(readFile(t, resumeSchema)), &schema); err != nil {
+		t.Fatalf("copied output schema is invalid: %v", err)
+	}
+	if !strings.Contains(stderr, "mode=resume") {
+		t.Errorf("verbose output does not name the resume mode: %s", stderr)
+	}
+}
+
+func TestRunCLIUsageValidation(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantCode int
+		want     string
+	}{
+		{name: "no command", wantCode: 2, want: "Usage:"},
+		{name: "unknown command", args: []string{"bogus"}, wantCode: 2, want: `unknown command "bogus"`},
+		{name: "zero timeout", args: []string{"suggest", "-timeout", "0s", "--", testID}, wantCode: 2, want: "-timeout must be positive"},
+		{name: "negative timeout", args: []string{"suggest", "-timeout", "-1s", "--", testID}, wantCode: 2, want: "-timeout must be positive"},
+		{name: "zero replay bytes", args: []string{"suggest", "-max-replay-bytes", "0", "--", testID}, wantCode: 2, want: "-max-replay-bytes must be positive"},
+		{name: "negative replay bytes", args: []string{"suggest", "-max-replay-bytes", "-1", "--", testID}, wantCode: 2, want: "-max-replay-bytes must be positive"},
+		{name: "bad flag", args: []string{"suggest", "-nope"}, wantCode: 2, want: "flag provided but not defined"},
+		{name: "suggest -help", args: []string{"suggest", "-help"}, wantCode: 0, want: "Usage:"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			code, stdout, stderr := captureOutput(t, func() int {
+				return runCLI(test.args)
+			})
+			if code != test.wantCode {
+				t.Fatalf("exit code = %d, want %d; stderr: %s", code, test.wantCode, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("usage path wrote stdout: %q", stdout)
+			}
+			if !strings.Contains(stderr, test.want) {
+				t.Fatalf("stderr = %q, want %q", stderr, test.want)
+			}
+		})
+	}
+}
+
+func TestUsageErrorsBoundArguments(t *testing.T) {
+	long := strings.Repeat("z", 5000)
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{long})
+	})
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "unknown command") {
+		t.Fatalf("unknown command: code=%d stdout=%q stderr=%.120s", code, stdout, stderr)
+	}
+	if strings.Contains(stderr, strings.Repeat("z", maxArgDisplay+1)) {
+		t.Fatal("unknown command echoed the unbounded argument")
+	}
+	code, stdout, stderr = captureOutput(t, func() int {
+		return runCLI([]string{"suggest", "-json", "--", long})
+	})
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "invalid session id") {
+		t.Fatalf("invalid session: code=%d stdout=%q stderr=%.120s", code, stdout, stderr)
+	}
+	if strings.Contains(stderr, strings.Repeat("z", maxArgDisplay+1)) {
+		t.Fatal("invalid session id echoed the unbounded argument")
+	}
+}
+
 func TestSuggestHelp(t *testing.T) {
 	for _, arg := range []string{"-h", "--help"} {
 		t.Run(arg, func(t *testing.T) {
@@ -626,6 +867,14 @@ func TestSuggestHelp(t *testing.T) {
 			}
 			if !strings.Contains(stderr, "Usage:") || !strings.Contains(stderr, "Flags:") {
 				t.Fatalf("help output is missing the usage text: %s", stderr)
+			}
+			for _, want := range []string{
+				fmt.Sprintf("(default %s)", defaultTimeout),
+				fmt.Sprintf("(default %d)", defaultReplayBytes),
+			} {
+				if !strings.Contains(stderr, want) {
+					t.Errorf("help output does not contain %q: %s", want, stderr)
+				}
 			}
 		})
 	}

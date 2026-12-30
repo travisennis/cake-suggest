@@ -27,6 +27,7 @@ import (
 const (
 	defaultTimeout     = 50 * time.Second
 	defaultReplayBytes = 64 << 20
+	maxArgDisplay      = 80
 )
 
 func main() {
@@ -45,17 +46,29 @@ func runCLI(args []string) int {
 		usage()
 		return 0
 	case "version", "-version", "-V", "--version":
-		fmt.Println(version.Text())
+		if _, err := fmt.Println(version.Text()); err != nil {
+			fmt.Fprintln(os.Stderr, "cake-suggest: write version:", err)
+			return 1
+		}
 		return 0
 	default:
-		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", args[0])
+		fmt.Fprintf(os.Stderr, "unknown command %q\n\n", displayArg(args[0]))
 		usage()
 		return 2
 	}
 }
 
+// displayArg bounds a caller-supplied argument echoed in a usage diagnostic.
+func displayArg(arg string) string {
+	runes := []rune(arg)
+	if len(runes) <= maxArgDisplay {
+		return arg
+	}
+	return string(runes[:maxArgDisplay]) + "..."
+}
+
 func usage() {
-	fmt.Fprint(os.Stderr, `cake-suggest - propose the next user prompt for a Cake session
+	fmt.Fprintf(os.Stderr, `cake-suggest - propose the next user prompt for a Cake session
 
 Usage:
   cake-suggest suggest [flags] -- <session-id>
@@ -83,8 +96,8 @@ Flags:
   -reasoning-effort <effort>   accepted for caller compatibility; a non-empty
                                value makes the run a no-op because a reused
                                request cannot be reshaped
-  -timeout <duration>          whole-request deadline (default 50s)
-  -max-replay-bytes <n>        replay stream bound (default 67108864)
+  -timeout <duration>          whole-request deadline (default %s)
+  -max-replay-bytes <n>        replay stream bound (default %d)
   -json                        emit one JSON document
   -verbose                     print content-free timings and usage (including cached tokens) on stderr
 
@@ -104,8 +117,8 @@ Version output:
 
 Examples:
   cake-suggest suggest -json -- 01234567-89ab-4cde-8f01-23456789abcd
-  cake-suggest suggest -json -verbose -model fast -- <session-id>
-`)
+  cake-suggest suggest -json -verbose -model <name> -- <session-id>
+`, defaultTimeout, defaultReplayBytes)
 }
 
 func commandSuggest(args []string) int {
@@ -145,7 +158,7 @@ func commandSuggest(args []string) int {
 	}
 	sessionID := fs.Arg(0)
 	if !cakecli.ValidSessionID(sessionID) {
-		fmt.Fprintf(os.Stderr, "invalid session id %q: expected a lowercase UUID\n", sessionID)
+		fmt.Fprintf(os.Stderr, "invalid session id %q: expected a lowercase UUID\n", displayArg(sessionID))
 		return 2
 	}
 	if timeout <= 0 {
@@ -187,7 +200,7 @@ func commandSuggest(args []string) int {
 			result.Usage.InputTokensDetails.CachedTokens,
 			result.Usage.InputTokensDetails.CacheWriteTokens,
 		)
-		if !result.Suggested && result.Reason != "" {
+		if jsonOut && !result.Suggested && result.Reason != "" {
 			fmt.Fprintf(os.Stderr, "cake-suggest: reason: %s\n", result.Reason)
 		}
 	}
@@ -203,7 +216,10 @@ func commandSuggest(args []string) int {
 	}
 
 	if result.Suggested {
-		fmt.Println(result.Suggestion)
+		if _, err := fmt.Println(result.Suggestion); err != nil {
+			fmt.Fprintln(os.Stderr, "cake-suggest: write result:", err)
+			return 1
+		}
 		return 0
 	}
 	if result.Reason != "" {
