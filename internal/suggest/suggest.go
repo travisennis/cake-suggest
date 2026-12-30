@@ -654,8 +654,8 @@ func logResult(options Options, result Result) {
 	if options.DebugLog == nil {
 		return
 	}
-	_, _ = fmt.Fprintf(options.DebugLog,
-		"suggestion: session=%s mode=%s suggested=%t replay_ms=%d model_ms=%d tokens_in=%d tokens_out=%d cached_tokens=%d cache_write_tokens=%d\n",
+	format := "suggestion: session=%s mode=%s suggested=%t replay_ms=%d model_ms=%d tokens_in=%d tokens_out=%d cached_tokens=%d cache_write_tokens=%d"
+	args := []any{
 		options.SessionID,
 		result.Mode,
 		result.Suggested,
@@ -665,7 +665,13 @@ func logResult(options Options, result Result) {
 		result.Usage.OutputTokens,
 		result.Usage.InputTokensDetails.CachedTokens,
 		result.Usage.InputTokensDetails.CacheWriteTokens,
-	)
+	}
+	if result.Reason != "" {
+		format += " reason=%q"
+		args = append(args, result.Reason)
+	}
+	format += "\n"
+	_, _ = fmt.Fprintf(options.DebugLog, format, args...)
 }
 
 // suggestionRules is the prompt guidance shared by the appended instruction.

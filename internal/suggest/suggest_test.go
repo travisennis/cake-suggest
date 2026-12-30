@@ -367,6 +367,32 @@ func TestLogResultReportsCachedTokens(t *testing.T) {
 	}
 }
 
+func TestLogResultReportsReasonWithoutSuggestionContent(t *testing.T) {
+	var log bytes.Buffer
+	logResult(Options{SessionID: testSessionID, DebugLog: &log}, Result{
+		Document: Document{Suggested: false, Reason: "capture_unavailable: no request capture"},
+		Mode:     ModeNone,
+	})
+	line := log.String()
+	for _, want := range []string{
+		"mode=none",
+		`reason="capture_unavailable: no request capture"`,
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("debug line does not contain %q: %s", want, line)
+		}
+	}
+
+	log.Reset()
+	logResult(Options{SessionID: testSessionID, DebugLog: &log}, Result{
+		Document: Document{Suggested: true, Suggestion: "secret suggestion text"},
+		Mode:     ModeReuse,
+	})
+	if strings.Contains(log.String(), "secret suggestion text") {
+		t.Fatalf("debug line leaked suggestion content: %s", log.String())
+	}
+}
+
 func TestOutputSchemaIsValidJSON(t *testing.T) {
 	var schema map[string]any
 	if err := json.Unmarshal([]byte(outputSchema()), &schema); err != nil {
