@@ -214,6 +214,11 @@ func TestReuseReadiness(t *testing.T) {
 			wantErr:       "cannot be applied",
 		},
 		{
+			name:          "missing replay task",
+			mutateSession: func(session *replay.Session) { session.LastTaskID = "" },
+			wantKind:      captureStale,
+		},
+		{
 			name:          "missing working directory",
 			mutateSession: func(session *replay.Session) { session.WorkingDirectory = "" },
 		},

@@ -222,7 +222,13 @@ func reuseReadiness(
 	if err != nil {
 		return reusePlan{}, err
 	}
-	if session.LastTaskID != "" && capture.TaskID != session.LastTaskID {
+	if capture.TaskID != session.LastTaskID {
+		if session.LastTaskID == "" {
+			return reusePlan{}, staleCapture(
+				"replay has no latest task id but the capture is from %s",
+				capture.TaskID,
+			)
+		}
 		return reusePlan{}, staleCapture(
 			"session's latest task is %s but the capture is from %s",
 			session.LastTaskID, capture.TaskID,
