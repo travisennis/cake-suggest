@@ -128,7 +128,9 @@ func Replay(ctx context.Context, options ReplayOptions) ([]byte, error) {
 	if maxBytes <= 0 {
 		maxBytes = defaultMaxReplayBytes
 	}
-	cmd := exec.CommandContext(ctx, options.Binary,
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, options.Binary,
 		"--output-format", "stream-json",
 		"replay", options.SessionID,
 	)
@@ -137,19 +139,20 @@ func Replay(ctx context.Context, options ReplayOptions) ([]byte, error) {
 		cmd.Env = environmentWith("CAKE_DATA_DIR", options.DataDir)
 	}
 
-	stdout := &capBuffer{limit: maxBytes}
+	stdout := &capBuffer{limit: maxBytes, onOverflow: cancel}
 	stderr := &tailBuffer{limit: maxStderrBytes}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
-	if err := cmd.Run(); err != nil {
-		return nil, replayError(ctx, err, stderr.String())
-	}
+	err := cmd.Run()
 	if stdout.overflow {
 		return nil, fmt.Errorf(
 			"cake replay output exceeded %d bytes; compact the session or start a new one",
 			maxBytes,
 		)
+	}
+	if err != nil {
+		return nil, replayError(ctx, err, stderr.String())
 	}
 	return stdout.Bytes(), nil
 }
@@ -325,7 +328,12 @@ func runSuggestionCompletion(
 		"-",
 	)
 
-	cmd := exec.CommandContext(ctx, options.binary, args...)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stdout := &capBuffer{limit: maxCompletionBytes, onOverflow: cancel}
+	stderr := &tailBuffer{limit: maxStderrBytes}
+
+	cmd := exec.CommandContext(runCtx, options.binary, args...)
 	cmd.WaitDelay = childWaitDelay
 	if options.workingDirectory != "" {
 		cmd.Dir = options.workingDirectory
@@ -334,7 +342,7 @@ func runSuggestionCompletion(
 		cmd.Env = environmentWith("CAKE_DATA_DIR", options.dataDir)
 	}
 	cmd.Stdin = strings.NewReader(options.instructions)
-	return runCompletion(ctx, cmd, options.label)
+	return runCompletion(ctx, cmd, options.label, stdout, stderr)
 }
 
 func writeOutputSchema(dir, schema string) (string, error) {
@@ -347,18 +355,23 @@ func writeOutputSchema(dir, schema string) (string, error) {
 
 // runCompletion executes one Cake completion and decodes its one-document
 // JSON result. label names the call in diagnostics.
-func runCompletion(ctx context.Context, cmd *exec.Cmd, label string) (string, Usage, error) {
+func runCompletion(
+	ctx context.Context,
+	cmd *exec.Cmd,
+	label string,
+	stdout *capBuffer,
+	stderr *tailBuffer,
+) (string, Usage, error) {
 	var usage Usage
-	stdout := &capBuffer{limit: maxCompletionBytes}
-	stderr := &tailBuffer{limit: maxStderrBytes}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
-	if err := cmd.Run(); err != nil {
-		return "", usage, completionError(ctx, label, err, stderr.String(), stdout.String())
-	}
+	err := cmd.Run()
 	if stdout.overflow {
 		return "", usage, fmt.Errorf("%s exceeded %d bytes", label, maxCompletionBytes)
+	}
+	if err != nil {
+		return "", usage, completionError(ctx, label, err, stderr.String(), stdout.String())
 	}
 
 	var completion Completion
@@ -444,20 +457,31 @@ func boundDiagnostic(text string) string {
 // capBuffer keeps at most limit bytes and records whether more arrived. It
 // keeps the head, because a completion document is parsed from byte zero.
 type capBuffer struct {
-	limit    int64
-	buf      bytes.Buffer
-	overflow bool
+	limit      int64
+	buf        bytes.Buffer
+	overflow   bool
+	onOverflow func()
+}
+
+func (w *capBuffer) markOverflow() {
+	if w.overflow {
+		return
+	}
+	w.overflow = true
+	if w.onOverflow != nil {
+		w.onOverflow()
+	}
 }
 
 func (w *capBuffer) Write(p []byte) (int, error) {
 	room := w.limit - int64(w.buf.Len())
 	if room <= 0 {
-		w.overflow = true
+		w.markOverflow()
 		return len(p), nil
 	}
 	if int64(len(p)) > room {
 		_, _ = w.buf.Write(p[:room])
-		w.overflow = true
+		w.markOverflow()
 		return len(p), nil
 	}
 	_, _ = w.buf.Write(p)
