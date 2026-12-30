@@ -403,6 +403,23 @@ func TestOutputSchemaIsValidJSON(t *testing.T) {
 	}
 }
 
+func TestOutputSchemaMatchesNormalizationBounds(t *testing.T) {
+	var schema struct {
+		Properties map[string]struct {
+			MaxLength int `json:"maxLength"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(outputSchema()), &schema); err != nil {
+		t.Fatal(err)
+	}
+	if got := schema.Properties["suggestion"].MaxLength; got != maxSuggestionChars {
+		t.Fatalf("suggestion maxLength = %d, want %d", got, maxSuggestionChars)
+	}
+	if got := schema.Properties["reason"].MaxLength; got != maxReasonChars {
+		t.Fatalf("reason maxLength = %d, want %d", got, maxReasonChars)
+	}
+}
+
 func TestOutputSchemaAllowsAdditionalFields(t *testing.T) {
 	var schema map[string]any
 	if err := json.Unmarshal([]byte(outputSchema()), &schema); err != nil {

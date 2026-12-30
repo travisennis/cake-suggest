@@ -704,7 +704,7 @@ const outputSchemaJSON = `{
   "required": ["suggested"],
   "properties": {
     "suggested": {"type": "boolean"},
-    "suggestion": {"type": "string", "maxLength": 500},
+    "suggestion": {"type": "string", "maxLength": 300},
     "reason": {"type": "string", "maxLength": 300}
   }
 }`
