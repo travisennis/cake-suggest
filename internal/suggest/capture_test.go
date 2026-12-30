@@ -53,6 +53,35 @@ func TestLoadReuseCaptureReportsMissingFile(t *testing.T) {
 	requireCaptureFailure(t, loadCapture(t.TempDir()), captureUnavailable, "no request capture")
 }
 
+func TestLoadReuseCaptureVerifiesIntegrityBeforeParsing(t *testing.T) {
+	t.Run("length mismatch precedes JSON", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		writeTestCapture(t, cacheDir, func(capture map[string]any) {
+			capture["body"] = "not json"
+		})
+		requireCaptureFailure(t, loadCapture(cacheDir), captureIncompatible, "but the record says")
+	})
+
+	t.Run("digest mismatch precedes JSON", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		writeTestCapture(t, cacheDir, func(capture map[string]any) {
+			body := "not json"
+			capture["body"] = body
+			capture["body_len"] = len(body)
+			capture["body_sha256"] = "bad"
+		})
+		requireCaptureFailure(t, loadCapture(cacheDir), captureIncompatible, "digest does not match")
+	})
+
+	t.Run("verified invalid JSON", func(t *testing.T) {
+		cacheDir := t.TempDir()
+		writeTestCapture(t, cacheDir, func(capture map[string]any) {
+			setCaptureBody(capture, "not json")
+		})
+		requireCaptureFailure(t, loadCapture(cacheDir), captureIncompatible, "not valid JSON")
+	})
+}
+
 func loadCapture(cacheDir string) error {
 	_, err := loadReuseCapture(cacheDir, testSessionID)
 	return err

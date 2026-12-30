@@ -136,10 +136,6 @@ func loadReuseCapture(cacheDir, sessionID string) (*reuseCapture, error) {
 		body = []byte(capture.Body)
 	}
 
-	shapeErr, validJSON := validateBodyJSON(body, capture.Backend)
-	if !validJSON {
-		return nil, incompatibleCapture("capture request body is not valid JSON")
-	}
 	if uint64(len(body)) != capture.BodyLen {
 		return nil, incompatibleCapture(
 			"capture body is %d bytes but the record says %d",
@@ -148,6 +144,10 @@ func loadReuseCapture(cacheDir, sessionID string) (*reuseCapture, error) {
 	}
 	if !digestMatches(capture.BodySHA256, body) {
 		return nil, incompatibleCapture("capture body digest does not match the record")
+	}
+	shapeErr, validJSON := validateBodyJSON(body, capture.Backend)
+	if !validJSON {
+		return nil, incompatibleCapture("capture request body is not valid JSON")
 	}
 	if shapeErr != "" {
 		return nil, incompatibleCapture("%s", shapeErr)
@@ -483,8 +483,8 @@ func plainInteger(data []byte, i int, signed bool) (int, int, bool) {
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 // validateBodyJSON both validates the captured request body and checks the
-// backend's top-level message array. The shape error is reported only after
-// the caller has checked length and digest, preserving the preflight order.
+// backend's top-level message array. Callers verify length and digest first so
+// an unverified body is never parsed.
 func validateBodyJSON(body []byte, backend string) (string, bool) {
 	key := "messages"
 	if backend == "responses" {
