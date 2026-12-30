@@ -32,6 +32,24 @@ func TestText(t *testing.T) {
 			want:   "cake-suggest 0.1.1",
 		},
 		{
+			name:   "module version fallback",
+			binary: "0.1.1",
+			info:   &debug.BuildInfo{Main: debug.Module{Version: "v0.2.0"}},
+			want:   "cake-suggest 0.2.0",
+		},
+		{
+			name:   "devel module version ignored",
+			binary: "0.1.1",
+			info:   &debug.BuildInfo{Main: debug.Module{Version: "(devel)"}},
+			want:   "cake-suggest 0.1.1",
+		},
+		{
+			name:   "ldflags win over module version",
+			binary: "v1.0.0",
+			info:   &debug.BuildInfo{Main: debug.Module{Version: "v2.0.0"}},
+			want:   "cake-suggest v1.0.0",
+		},
+		{
 			name:   "time without revision",
 			binary: "0.1.1",
 			info: &debug.BuildInfo{Settings: []debug.BuildSetting{
