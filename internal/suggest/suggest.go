@@ -1005,9 +1005,9 @@ const outputSchemaJSON = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
   "properties": {
-    "suggested": {"type": ["boolean", "string"]},
-    "suggestion": {"type": "string"},
-    "reason": {"type": "string"}
+    "suggested": {"type": ["boolean", "string", "null"]},
+    "suggestion": {"type": ["string", "null"]},
+    "reason": {"type": ["string", "null"]}
   },
   "anyOf": [
     {"required": ["suggested"]},

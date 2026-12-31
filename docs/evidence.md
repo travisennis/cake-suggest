@@ -9,11 +9,12 @@ a fake Cake process and require no real Cake binary or model call.
 - 2026-12-31 diagnostic log and lenient model-document verification:
   `just ci` and `just test-race` pass. New `internal/logfile` tests cover
   owner-only creation and 1 MiB rotation; `suggest` tests cover missing
-  `suggested` inferred from `suggestion`/`reason`, string boolean tolerance,
-  empty-document rejection, stale-recovery logging, error classes, and bounded
-  errors; CLI tests cover the default `<data-dir>/cake-suggest.log`, `-log`
-  override, `-log -` disable, replay-failure logging, and that a successful
-  suggestion's text never enters the log. A real-session smoke run of the
+  `suggested` inferred from `suggestion`/`reason`, string boolean and `null`
+  tolerance, empty-document rejection, stale-recovery logging, error classes,
+  and bounded errors; CLI tests cover the default
+  `<data-dir>/cake-suggest.log`, `-log` override, `-log -` disable,
+  replay-failure logging, and that a successful suggestion's text never
+  enters the log. A real-session smoke run of the
   working-tree binary on a session with no capture exited 0 with one no-op
   JSON document, `mode=none` on stderr, and a log line carrying
   `outcome=noop class=capture_unavailable`. The real Cake binary loaded the new

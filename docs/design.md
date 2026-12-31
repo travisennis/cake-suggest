@@ -144,18 +144,18 @@ is recovered.
 ## Validate the document
 
 The model must return one JSON object. `suggested` is normally a boolean; a
-`"true"`/`"false"` string is also accepted. When `suggested` is absent, a
-non-empty `suggestion` means true and a non-empty `reason` means false. A
-document with none of the three fields, malformed JSON, an unrecognized
-`suggested` value, or an empty suggestion when `suggested` is true is a
-failure.
+`"true"`/`"false"` string or `null` is also accepted. When `suggested` is
+absent or `null`, a non-empty `suggestion` means true and a non-empty `reason`
+means false; `null` optional fields are treated as absent. A document with
+none of the three fields, malformed JSON, an unrecognized `suggested` value, or
+an empty suggestion when `suggested` is true is a failure.
 
 The output schema advertises this tolerance: it accepts a missing `suggested`
-through `anyOf`, allows a string `suggested`, leaves additional fields open,
-and carries no `maxLength` because the tool bounds the text itself. The
-appended instructions still ask for the boolean `suggested`, a single JSON
-object, no code fences, no tool calls, and include one suggestion and one no-op
-example.
+through `anyOf`, allows a string or `null` `suggested` and `null` string
+fields, leaves additional fields open, and carries no `maxLength` because the
+tool bounds the text itself. The appended instructions still ask for the
+boolean `suggested`, a single JSON object, no code fences, no tool calls, and
+include one suggestion and one no-op example.
 
 With `-goal`, the object also requires `goal_met` and `goal_reason`. The model
 is told to set `goal_met` only from concrete transcript or tool-result evidence

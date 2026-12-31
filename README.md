@@ -140,11 +140,11 @@ Without `-json`, the suggestion is printed to stdout; `goal met: <reason>` is
 printed to stdout for a met goal; no-op and stalled-goal details go to stderr.
 Exit `2` means invalid usage.
 
-The model-facing schema is lenient: a missing `suggested` field is inferred
-from a non-empty `suggestion` (true) or `reason` (false), `suggested` may be a
-`"true"`/`"false"` string, and overlong text is truncated rather than
-rejected. The emitted document always contains the boolean `suggested` and
-bounded strings.
+The model-facing schema is lenient: a missing or `null` `suggested` field is
+inferred from a non-empty `suggestion` (true) or `reason` (false), `suggested`
+may be a `"true"`/`"false"` string, `null` optional fields are treated as
+absent, and overlong text is truncated rather than rejected. The emitted
+document always contains the boolean `suggested` and bounded strings.
 
 ### No-op reasons
 

@@ -614,6 +614,16 @@ func TestDocumentFrom(t *testing.T) {
 			want: Document{Suggested: true, Suggestion: "Add a test.", SessionID: testSessionID},
 		},
 		{
+			name: "treats a null reason as absent",
+			raw:  `{"suggested":true,"suggestion":"Add a test.","reason":null}`,
+			want: Document{Suggested: true, Suggestion: "Add a test.", SessionID: testSessionID},
+		},
+		{
+			name: "infers from reason when suggested is null",
+			raw:  `{"suggested":null,"reason":"The work is complete."}`,
+			want: Document{Suggested: false, SessionID: testSessionID, Reason: "The work is complete."},
+		},
+		{
 			name:    "rejects empty document",
 			raw:     `{}`,
 			wantErr: "no suggested, suggestion, or reason",
