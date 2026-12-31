@@ -329,6 +329,10 @@ func TestSuggestUsesRequestReuse(t *testing.T) {
 	if !doc.Suggested || doc.Suggestion != "Add a test for the retry path." || doc.SessionID != testID {
 		t.Fatalf("unexpected document: %+v", doc)
 	}
+	if doc.GoalMet != nil || doc.GoalReason != "" || strings.Contains(stdout, "goal_met") ||
+		strings.Contains(stdout, "goal_reason") {
+		t.Fatalf("suggestion without -goal carried goal fields: %s", stdout)
+	}
 
 	args := readFile(t, reuseArgs)
 	for _, want := range []string{
@@ -368,6 +372,255 @@ func TestSuggestUsesRequestReuse(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "cached_tokens=321") || !strings.Contains(stderr, "cache_write_tokens=12") {
 		t.Errorf("verbose output does not report cached tokens: %s", stderr)
+	}
+}
+
+func TestSuggestWithGoalUsesRequestReuse(t *testing.T) {
+	project := t.TempDir()
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	reuseStdin := filepath.Join(temp, "reuse-stdin")
+	reuseSchema := filepath.Join(temp, "reuse-schema")
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(project)))
+	writeCapture(t, temp, nil)
+	t.Setenv("FAKE_REUSE_STDIN_FILE", reuseStdin)
+	t.Setenv("FAKE_REUSE_SCHEMA_FILE", reuseSchema)
+	const goal = "Make the parser tests pass without widening scope."
+	documentEnv(t, map[string]any{
+		"suggested":   true,
+		"suggestion":  "Run the parser test.",
+		"goal_met":    false,
+		"goal_reason": "The parser test has not been rerun.",
+	})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{
+			"suggest", "-json",
+			"-cake-bin", fake, "-data-dir", temp,
+			"-goal", goal,
+			"--", testID,
+		})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	var doc suggest.Document
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("invalid result JSON: %v\n%s", err, stdout)
+	}
+	if !doc.Suggested || doc.Suggestion != "Run the parser test." || doc.SessionID != testID {
+		t.Fatalf("unexpected document: %+v", doc)
+	}
+	if doc.GoalMet == nil || *doc.GoalMet || doc.GoalReason != "The parser test has not been rerun." {
+		t.Fatalf("unexpected goal fields: %+v", doc)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(stdout), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if value, ok := raw["goal_met"]; !ok || value != false {
+		t.Fatalf("goal_met = %v (present=%t), want false", value, ok)
+	}
+	stdin := readFile(t, reuseStdin)
+	for _, want := range []string{goal, "goal_met", "goal_reason", "$schema"} {
+		if !strings.Contains(stdin, want) {
+			t.Errorf("goal reuse stdin does not contain %q:\n%s", want, stdin)
+		}
+	}
+	schema := readFile(t, reuseSchema)
+	for _, want := range []string{`"goal_met"`, `"goal_reason"`, `"required"`} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("goal output schema does not contain %q:\n%s", want, schema)
+		}
+	}
+}
+
+func TestSuggestWithGoalReportsGoalMet(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	documentEnv(t, map[string]any{
+		"suggested":   false,
+		"goal_met":    true,
+		"goal_reason": "The parser tests passed.",
+	})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{
+			"suggest", "-json", "-cake-bin", fake, "-data-dir", temp,
+			"-goal", "Make the parser tests pass.", "--", testID,
+		})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	var doc suggest.Document
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("invalid result JSON: %v\n%s", err, stdout)
+	}
+	if doc.Suggested || doc.GoalMet == nil || !*doc.GoalMet || doc.GoalReason != "The parser tests passed." {
+		t.Fatalf("unexpected document: %+v", doc)
+	}
+	if doc.Reason != "" {
+		t.Fatalf("goal met document has a no-op reason: %+v", doc)
+	}
+}
+
+func TestSuggestWithGoalKeepsNoOpFields(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{
+			"suggest", "-json", "-cake-bin", fake, "-data-dir", temp,
+			"-goal", "Make the parser tests pass.", "--", testID,
+		})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	var doc suggest.Document
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("invalid result JSON: %v\n%s", err, stdout)
+	}
+	if doc.Suggested || doc.GoalMet == nil || *doc.GoalMet ||
+		!strings.Contains(doc.Reason, "capture_unavailable") ||
+		!strings.Contains(doc.GoalReason, "capture_unavailable") {
+		t.Fatalf("unexpected goal no-op document: %+v", doc)
+	}
+}
+
+func TestSuggestWithGoalRejectsConflictingDocument(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	documentEnv(t, map[string]any{
+		"suggested":   true,
+		"suggestion":  "Run the tests.",
+		"goal_met":    true,
+		"goal_reason": "The work is done.",
+	})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{
+			"suggest", "-json", "-cake-bin", fake, "-data-dir", temp,
+			"-goal", "Make the parser tests pass.", "--", testID,
+		})
+	})
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; stdout: %s; stderr: %s", code, stdout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("failure wrote stdout: %q", stdout)
+	}
+	if !strings.Contains(stderr, "goal_met=true with suggested=true") {
+		t.Fatalf("stderr = %s, want the goal conflict diagnostic", stderr)
+	}
+}
+
+func TestSuggestWithGoalRecoversStaleCapture(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	resumeStdin := filepath.Join(temp, "resume-stdin")
+	resumeSchema := filepath.Join(temp, "resume-schema")
+	t.Setenv("FAKE_REUSE_EXIT", "3")
+	t.Setenv("FAKE_REUSE_STDERR", "Error: request capture stale for session "+testID+
+		": session file is 200 bytes but the capture was written at 100 bytes")
+	t.Setenv("FAKE_RESUME_STDIN_FILE", resumeStdin)
+	t.Setenv("FAKE_RESUME_SCHEMA_FILE", resumeSchema)
+	const goal = "Make the parser tests pass."
+	documentEnv(t, map[string]any{
+		"suggested":   false,
+		"goal_met":    true,
+		"goal_reason": "The parser tests passed.",
+	})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{
+			"suggest", "-json", "-cake-bin", fake, "-data-dir", temp,
+			"-goal", goal, "--", testID,
+		})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	var doc suggest.Document
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("invalid result JSON: %v\n%s", err, stdout)
+	}
+	if doc.Suggested || doc.GoalMet == nil || !*doc.GoalMet {
+		t.Fatalf("unexpected recovered document: %+v", doc)
+	}
+	stdin := readFile(t, resumeStdin)
+	for _, want := range []string{goal, "goal_met", "goal_reason", "output schema"} {
+		if !strings.Contains(strings.ToLower(stdin), strings.ToLower(want)) {
+			t.Errorf("goal resume stdin does not contain %q:\n%s", want, stdin)
+		}
+	}
+	for _, unwanted := range []string{"$schema", "reused request"} {
+		if strings.Contains(stdin, unwanted) {
+			t.Errorf("goal resume stdin must not contain %q:\n%s", unwanted, stdin)
+		}
+	}
+	schema := readFile(t, resumeSchema)
+	for _, want := range []string{`"goal_met"`, `"goal_reason"`, `"required"`} {
+		if !strings.Contains(schema, want) {
+			t.Errorf("goal resume schema does not contain %q:\n%s", want, schema)
+		}
+	}
+}
+
+func TestSuggestWithGoalHumanOutput(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	documentEnv(t, map[string]any{
+		"suggested":   false,
+		"goal_met":    true,
+		"goal_reason": "The parser tests passed.",
+	})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{
+			"suggest", "-cake-bin", fake, "-data-dir", temp,
+			"-goal", "Make the parser tests pass.", "--", testID,
+		})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	if stdout != "goal met: The parser tests passed.\n" || stderr != "" {
+		t.Fatalf("goal met output = stdout %q, stderr %q", stdout, stderr)
+	}
+
+	documentEnv(t, map[string]any{
+		"suggested":   false,
+		"reason":      "No safe next step.",
+		"goal_met":    false,
+		"goal_reason": "The parser tests still fail.",
+	})
+	code, stdout, stderr = captureOutput(t, func() int {
+		return runCLI([]string{
+			"suggest", "-cake-bin", fake, "-data-dir", temp,
+			"-goal", "Make the parser tests pass.", "--", testID,
+		})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stalled goal wrote stdout: %q", stdout)
+	}
+	for _, want := range []string{"goal not met: The parser tests still fail.", "No safe next step."} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stalled goal stderr does not contain %q: %s", want, stderr)
+		}
 	}
 }
 
@@ -810,6 +1063,7 @@ func TestRunCLIUsageValidation(t *testing.T) {
 		{name: "negative timeout", args: []string{"suggest", "-timeout", "-1s", "--", testID}, wantCode: 2, want: "-timeout must be positive"},
 		{name: "zero replay bytes", args: []string{"suggest", "-max-replay-bytes", "0", "--", testID}, wantCode: 2, want: "-max-replay-bytes must be positive"},
 		{name: "negative replay bytes", args: []string{"suggest", "-max-replay-bytes", "-1", "--", testID}, wantCode: 2, want: "-max-replay-bytes must be positive"},
+		{name: "overlong goal", args: []string{"suggest", "-goal", strings.Repeat("g", 4097), "--", testID}, wantCode: 2, want: "above the 4096 byte limit"},
 		{name: "bad flag", args: []string{"suggest", "-nope"}, wantCode: 2, want: "flag provided but not defined"},
 		{name: "suggest -help", args: []string{"suggest", "-help"}, wantCode: 0, want: "Usage:"},
 	}
@@ -871,6 +1125,7 @@ func TestSuggestHelp(t *testing.T) {
 			for _, want := range []string{
 				fmt.Sprintf("(default %s)", defaultTimeout),
 				fmt.Sprintf("(default %d)", defaultReplayBytes),
+				"-goal",
 			} {
 				if !strings.Contains(stderr, want) {
 					t.Errorf("help output does not contain %q: %s", want, stderr)

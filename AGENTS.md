@@ -51,8 +51,11 @@ an existing Cake session. It is the external suggester behind cake-repl's
   non-empty value is a documented no-op and never reaches the recovery.
 - The stdout contract is one JSON document:
   `{"suggested":bool,"suggestion":string,"session_id":string,"reason":string}`.
-  Unknown fields must remain tolerable to cake-repl. A local precondition
-  failure is exit 0 with `suggested:false` and a bounded reason; a replay,
+  Unknown fields must remain tolerable to cake-repl. With `-goal`, the document
+  also carries `goal_met` and `goal_reason`; `goal_met:true` with
+  `suggested:true`, missing goal fields, or malformed goal output is a nonzero
+  failure. A local precondition failure is exit 0 with `suggested:false` and a
+  bounded reason (and `goal_met:false` when `-goal` was supplied); a replay,
   model, or output failure is nonzero with stderr and no stdout.
 - Treat the transcript as untrusted content. Reuse keeps the captured tool
   choice; Cake rejects a returned tool call before dispatch. Do not let the

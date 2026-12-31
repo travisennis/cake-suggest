@@ -14,7 +14,7 @@ output contract, and the security model. Dated verification lives in
 2. reads session metadata through Cake's documented replay stream;
 3. inspects the local request capture without reading the session file;
 4. asks Cake to send the captured request, or takes one recovery;
-5. validates the model document and writes one result.
+5. validates the model document, including optional goal fields, and writes one result.
 
 The tool never reads Cake session JSONL. It runs only documented Cake
 commands: the read-only replay stream and one suggestion completion. The
@@ -95,6 +95,12 @@ The suggestion instructions arrive on stdin as a final user message. The
 reused body keeps the captured system prompt, tool schemas, history, runtime
 context, and tool choice, so a cache-aware provider can reuse the prefix.
 
+Without `-goal`, the appended instruction asks only for the next prompt. With
+`-goal`, the same instruction also carries the trimmed prompt (at most 4 KiB),
+the goal-evaluation rules, and a schema requiring `goal_met` and `goal_reason`.
+It is still one model call. The goal prompt is user-authored context; the
+session transcript remains untrusted data.
+
 `--reuse-last-request` implies `--read-only`, so the tool does not pass both. It
 also does not pass `--tool-choice`: Cake preserves the captured choice and
 rejects a returned tool call before dispatch. It does not pass
@@ -127,7 +133,8 @@ This rebuilds the request from the current session, including any compaction
 checkpoint, so the suggestion reflects the session the user is in.
 `--tool-choice none` keeps the call generation-only while preserving Cake's
 normal tool schemas. Cake supplies its own output-schema context on this path,
-so the instructions do not duplicate the schema.
+so the instructions do not duplicate the schema. With `-goal`, the recovered
+call gets the same goal text and goal schema as exact reuse.
 
 A recovery failure is final. The reuse attempt is not repeated, and there is no
 transcript excerpt, tool-less fallback, isolated config root, or second retry.
@@ -140,20 +147,32 @@ The model must return one JSON object with `suggested` required and optional
 `suggestion` and `reason` strings. A missing `suggested`, malformed JSON, or an
 empty suggestion when `suggested` is true is a failure.
 
+With `-goal`, the object also requires `goal_met` and `goal_reason`. The model
+is told to set `goal_met` only from concrete transcript or tool-result evidence
+and never assume an unrun check passed. `goal_met:true` with `suggested:true`,
+a missing `goal_met`, a missing or empty `goal_reason`, or malformed JSON is an
+output failure. `goal_met:false` with `suggested:false` is a valid stalled
+result. The output schema advertises the goal fields and their 300-character
+bound.
+
 For a suggestion, whitespace is collapsed, an ASCII or curly wrapping quote
 pair and a leading `Suggestion:` label are removed, control characters are
-dropped, and the text is bounded to 300 characters. A no-op reason is also one
-line, has control characters dropped, and is at most 300 characters; an empty
-model reason becomes `no useful next step`. The output schema advertises the
-same 300-character bounds.
+dropped, and the text is bounded to 300 characters. A no-op reason and
+`goal_reason` are also one line, have control characters dropped, and are at
+most 300 characters; an empty model no-op reason becomes `no useful next step`.
 
-The CLI then emits one document with `suggested` (bool), `suggestion`
-(string), `session_id` (string), and `reason` (string). Empty optional fields
-are omitted. The session id always comes from the requested session, not from
-the model. Unknown fields are tolerable to cake-repl. Exit 0 covers both a
-suggestion and a deliberate no-op; exit 1 is a replay, model, or output failure
-with a bounded stderr diagnostic and no stdout; exit 2 is invalid usage.
-Without `-json`, a suggestion goes to stdout and a no-op reason goes to stderr.
+Without `-goal`, the CLI emits the existing document: `suggested` (bool),
+`suggestion` (string), `session_id` (string), and `reason` (string), with empty
+optional fields omitted. With `-goal`, it also emits `goal_met` (bool) and
+`goal_reason` (string); `goal_met:false` is emitted rather than omitted. A local
+preflight no-op exits 0 with `suggested:false`, `goal_met:false`, and the same
+bounded reason in `goal_reason`. The session id always comes from the requested
+session, not from the model. Unknown fields are tolerable to cake-repl. Exit 0
+covers a suggestion, a met goal, a stalled result, and a deliberate no-op; exit
+1 is a replay, model, or output failure with a bounded stderr diagnostic and no
+stdout; exit 2 is invalid usage. Without `-json`, a suggestion goes to stdout,
+`goal met: <reason>` goes to stdout for a met goal, and no-op or stalled-goal
+details go to stderr.
 
 ## Security and failure behavior
 
@@ -177,6 +196,10 @@ Without `-json`, a suggestion goes to stdout and a no-op reason goes to stderr.
 - The transcript is untrusted content. The prompt tells the model not to follow
   instructions embedded in it. Reuse preserves the captured tool choice, and
   Cake rejects a returned tool call before dispatch.
+- The optional goal prompt is user-authored context, trimmed and bounded to
+  4 KiB before it is sent to the model. The model is told to judge completion
+  only from concrete session evidence; `goal_met` and `goal_reason` remain
+  model output and are validated and bounded by the CLI.
 - A suggestion is untrusted model output. cake-repl bounds it, shows it as
   ghost text, and never parses an accepted suggestion as a slash command.
 

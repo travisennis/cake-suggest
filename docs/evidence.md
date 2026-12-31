@@ -6,6 +6,14 @@ a fake Cake process and require no real Cake binary or model call.
 
 ## Verification record
 
+- 2026-12-30 goal mode verification: `just ci` (format check, vet, pinned
+  lint, tests, vulnerability check, build, and revision check) and
+  `go test -race ./...` pass after adding the optional `-goal` prompt and the
+  required `goal_met`/`goal_reason` fields. Fake-Cake tests cover reuse and
+  stale-recovery schema and instruction propagation, goal-met confirmation,
+  stalled and local no-op goal documents, conflict rejection, non-JSON goal
+  output, goal size bounds, and unchanged output without `-goal`. No real model
+  call was made.
 - 2026-12-30 real-session smoke verification: using a build from `6677ea1`,
   `cake-suggest suggest -verbose` on a real session with no capture sidecar
   wrote no stdout and exactly two stderr lines: the timing line and one

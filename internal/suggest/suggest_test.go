@@ -58,6 +58,39 @@ func TestNormalizeSuggestionBoundsLength(t *testing.T) {
 	}
 }
 
+func TestNormalizeGoal(t *testing.T) {
+	got, err := NormalizeGoal("  Finish the parser fix.\nRun the tests.  ")
+	if err != nil || got != "Finish the parser fix.\nRun the tests." {
+		t.Fatalf("NormalizeGoal = (%q, %v), want trimmed goal", got, err)
+	}
+	got, err = NormalizeGoal(" \n\t ")
+	if err != nil || got != "" {
+		t.Fatalf("NormalizeGoal(blank) = (%q, %v), want empty", got, err)
+	}
+	exact := strings.Repeat("g", maxGoalBytes)
+	if got, err := NormalizeGoal(exact); err != nil || got != exact {
+		t.Fatalf("NormalizeGoal(max) = (%d bytes, %v), want %d bytes", len(got), err, maxGoalBytes)
+	}
+	if _, err := NormalizeGoal(exact + "x"); err == nil || !strings.Contains(err.Error(), "above") {
+		t.Fatalf("NormalizeGoal(over limit) error = %v, want an above-limit error", err)
+	}
+}
+
+func TestNoOpDocumentIncludesGoalFields(t *testing.T) {
+	const reason = "capture_unavailable: no request capture"
+	doc := noOpDocument(Options{SessionID: testSessionID, Goal: "Make tests pass."}, reason)
+	if doc.Suggested || doc.Reason != reason || doc.GoalMet == nil || *doc.GoalMet {
+		t.Fatalf("goal no-op document = %+v, want suggested=false and goal_met=false", doc)
+	}
+	if doc.GoalReason != reason {
+		t.Fatalf("goal no-op reason = %q, want %q", doc.GoalReason, reason)
+	}
+	plain := noOpDocument(Options{SessionID: testSessionID}, reason)
+	if plain.GoalMet != nil || plain.GoalReason != "" {
+		t.Fatalf("plain no-op document = %+v, want no goal fields", plain)
+	}
+}
+
 func TestParseModelDocument(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -305,6 +338,211 @@ func TestReuseWorkingDirectoryRejectsNonDirectories(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDocumentFromGoal(t *testing.T) {
+	tests := []struct {
+		name    string
+		raw     string
+		wantErr string
+		want    Document
+	}{
+		{
+			name: "goal met",
+			raw:  `{"suggested":false,"goal_met":true,"goal_reason":"The test run passed."}`,
+			want: Document{
+				Suggested:  false,
+				SessionID:  testSessionID,
+				GoalMet:    boolPointer(true),
+				GoalReason: "The test run passed.",
+			},
+		},
+		{
+			name: "goal not met with suggestion",
+			raw:  `{"suggested":true,"suggestion":"  Run the tests. ","goal_met":false,"goal_reason":"Tests have not been rerun."}`,
+			want: Document{
+				Suggested:  true,
+				Suggestion: "Run the tests.",
+				SessionID:  testSessionID,
+				GoalMet:    boolPointer(false),
+				GoalReason: "Tests have not been rerun.",
+			},
+		},
+		{
+			name: "goal not met without suggestion",
+			raw:  `{"suggested":false,"reason":"No safe next step.","goal_met":false,"goal_reason":"The failure is still present."}`,
+			want: Document{
+				Suggested:  false,
+				SessionID:  testSessionID,
+				Reason:     "No safe next step.",
+				GoalMet:    boolPointer(false),
+				GoalReason: "The failure is still present.",
+			},
+		},
+		{
+			name: "defaults an empty no-op reason",
+			raw:  `{"suggested":false,"reason":" ","goal_met":false,"goal_reason":"Still failing."}`,
+			want: Document{
+				Suggested:  false,
+				SessionID:  testSessionID,
+				Reason:     "no useful next step",
+				GoalMet:    boolPointer(false),
+				GoalReason: "Still failing.",
+			},
+		},
+		{
+			name: "sanitizes goal reason",
+			raw:  `{"suggested":false,"goal_met":true,"goal_reason":"line one\nline two\u001b[31m"}`,
+			want: Document{
+				Suggested:  false,
+				SessionID:  testSessionID,
+				GoalMet:    boolPointer(true),
+				GoalReason: "line one line two[31m",
+			},
+		},
+		{
+			name: "bounds goal reason",
+			raw:  `{"suggested":false,"goal_met":true,"goal_reason":"` + strings.Repeat("g", maxGoalReasonChars+50) + `"}`,
+			want: Document{
+				Suggested:  false,
+				SessionID:  testSessionID,
+				GoalMet:    boolPointer(true),
+				GoalReason: strings.Repeat("g", maxGoalReasonChars),
+			},
+		},
+		{
+			name:    "rejects missing goal_met",
+			raw:     `{"suggested":false,"goal_reason":"x"}`,
+			wantErr: "goal_met",
+		},
+		{
+			name:    "rejects missing goal_reason",
+			raw:     `{"suggested":false,"goal_met":false}`,
+			wantErr: "goal_reason",
+		},
+		{
+			name:    "rejects empty goal_reason",
+			raw:     `{"suggested":false,"goal_met":false,"goal_reason":"  "}`,
+			wantErr: "goal_reason",
+		},
+		{
+			name:    "rejects goal met with suggestion",
+			raw:     `{"suggested":true,"suggestion":"x","goal_met":true,"goal_reason":"done"}`,
+			wantErr: "goal_met=true with suggested=true",
+		},
+		{
+			name:    "rejects empty suggestion when unmet",
+			raw:     `{"suggested":true,"suggestion":"  ","goal_met":false,"goal_reason":"gap"}`,
+			wantErr: "empty suggestion",
+		},
+		{
+			name:    "rejects non-boolean goal_met",
+			raw:     `{"suggested":false,"goal_met":"yes","goal_reason":"x"}`,
+			wantErr: "decode suggestion document",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := documentFromWithGoal(test.raw, testSessionID, "Make the tests pass.")
+			if test.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+					t.Fatalf("documentFromWithGoal error = %v, want %q", err, test.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertDocumentEqual(t, got, test.want)
+		})
+	}
+}
+
+func TestBuildGoalInstructions(t *testing.T) {
+	const goal = "Make the parser tests pass without widening scope."
+	reuse := reuseInstructionsForGoal(goal)
+	for _, want := range []string{
+		goal,
+		"goal_met",
+		"goal_reason",
+		"untrusted",
+		"do not call any tool",
+		"$schema",
+		"END OF SUGGESTION REQUEST",
+	} {
+		if !strings.Contains(strings.ToLower(reuse), strings.ToLower(want)) {
+			t.Errorf("goal reuse instructions do not mention %q", want)
+		}
+	}
+	resume := resumeInstructionsForGoal(goal)
+	for _, want := range []string{
+		goal,
+		"goal_met",
+		"goal_reason",
+		"output schema",
+		"END OF SUGGESTION REQUEST",
+	} {
+		if !strings.Contains(strings.ToLower(resume), strings.ToLower(want)) {
+			t.Errorf("goal resume instructions do not mention %q", want)
+		}
+	}
+	for _, unwanted := range []string{"$schema", "reused request"} {
+		if strings.Contains(resume, unwanted) {
+			t.Errorf("goal resume instructions must not contain %q", unwanted)
+		}
+	}
+}
+
+func TestGoalOutputSchema(t *testing.T) {
+	var schema struct {
+		Required   []string `json:"required"`
+		Properties map[string]struct {
+			MaxLength int `json:"maxLength"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal([]byte(goalOutputSchemaJSON), &schema); err != nil {
+		t.Fatalf("goal output schema is invalid JSON: %v", err)
+	}
+	required := make(map[string]bool, len(schema.Required))
+	for _, field := range schema.Required {
+		required[field] = true
+	}
+	for _, field := range []string{"suggested", "goal_met", "goal_reason"} {
+		if !required[field] {
+			t.Errorf("goal output schema does not require %q", field)
+		}
+	}
+	if got := schema.Properties["goal_reason"].MaxLength; got != maxGoalReasonChars {
+		t.Fatalf("goal_reason maxLength = %d, want %d", got, maxGoalReasonChars)
+	}
+	if outputSchemaForGoal("") != outputSchemaJSON || reuseInstructionsForGoal("") != reuseInstructions ||
+		resumeInstructionsForGoal("") != resumeInstructions {
+		t.Fatal("empty goal must preserve the suggestion-only instructions and schema")
+	}
+}
+
+func assertDocumentEqual(t *testing.T, got, want Document) {
+	t.Helper()
+	if got.Suggested != want.Suggested || got.Suggestion != want.Suggestion ||
+		got.SessionID != want.SessionID || got.Reason != want.Reason ||
+		got.GoalReason != want.GoalReason ||
+		(got.GoalMet == nil) != (want.GoalMet == nil) ||
+		(got.GoalMet != nil && *got.GoalMet != *want.GoalMet) {
+		t.Fatalf("document = %+v (goal_met=%s), want %+v (goal_met=%s)",
+			got, goalMetText(got.GoalMet), want, goalMetText(want.GoalMet))
+	}
+}
+
+func boolPointer(value bool) *bool { return &value }
+
+func goalMetText(value *bool) string {
+	if value == nil {
+		return "nil"
+	}
+	if *value {
+		return "true"
+	}
+	return "false"
 }
 
 func TestDocumentFrom(t *testing.T) {
@@ -614,6 +852,26 @@ func TestLogResultReportsReasonWithoutSuggestionContent(t *testing.T) {
 	})
 	if strings.Contains(log.String(), "secret suggestion text") {
 		t.Fatalf("debug line leaked suggestion content: %s", log.String())
+	}
+}
+
+func TestLogResultReportsGoalMetWithoutGoalText(t *testing.T) {
+	var log bytes.Buffer
+	goalMet := true
+	logResult(Options{SessionID: testSessionID, DebugLog: &log}, Result{
+		Document: Document{
+			Suggested:  false,
+			GoalMet:    &goalMet,
+			GoalReason: "secret goal detail",
+		},
+		Mode: ModeReuse,
+	})
+	line := log.String()
+	if !strings.Contains(line, "goal_met=true") {
+		t.Errorf("debug line does not report goal_met: %s", line)
+	}
+	if strings.Contains(line, "secret goal detail") {
+		t.Fatalf("debug line leaked goal content: %s", line)
 	}
 }
 

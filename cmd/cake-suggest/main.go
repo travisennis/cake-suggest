@@ -83,6 +83,9 @@ rejects that capture because the session file changed, the tool retries once
 with a read-only resume that rebuilds the request from the current session.
 It never appends to the session and nothing is written to the session.
 
+With -goal, the same read-only model call also reports whether the
+user-supplied goal is met. Without -goal the behavior and output are unchanged.
+
 When the capture is missing, incompatible with the requested model or profile,
 from an older task, or cannot be reused for another local reason, the run is a
 no-op with a reason. The single stale-length recovery is the only fallback.
@@ -96,6 +99,7 @@ Flags:
   -reasoning-effort <effort>   accepted for caller compatibility; a non-empty
                                value makes the run a no-op because a reused
                                request cannot be reshaped
+  -goal <text>                 goal prompt (4 KiB max); also report goal_met and goal_reason
   -timeout <duration>          whole-request deadline (default %s)
   -max-replay-bytes <n>        replay stream bound (default %d)
   -json                        emit one JSON document
@@ -104,6 +108,14 @@ Flags:
 JSON result:
   {"suggested":true,"suggestion":"...","session_id":"..."}
   {"suggested":false,"reason":"...","session_id":"..."}
+
+With -goal, goal_met and goal_reason are added:
+  {"suggested":true,"suggestion":"...","session_id":"...","goal_met":false,"goal_reason":"..."}
+  {"suggested":false,"session_id":"...","goal_met":true,"goal_reason":"..."}
+
+goal_met=true with suggested=true, missing goal fields, or malformed output is
+an output failure. A local no-op with -goal reports goal_met=false and repeats
+the no-op reason in goal_reason.
 
 Exit codes:
   0  a suggestion or a deliberate no-op
@@ -117,6 +129,7 @@ Version output:
 
 Examples:
   cake-suggest suggest -json -- 01234567-89ab-4cde-8f01-23456789abcd
+  cake-suggest suggest -json -goal "Make the tests pass." -- <session-id>
   cake-suggest suggest -json -verbose -model <name> -- <session-id>
 `, defaultTimeout, defaultReplayBytes)
 }
@@ -131,6 +144,7 @@ func commandSuggest(args []string) int {
 		model           string
 		profile         string
 		reasoningEffort string
+		goal            string
 		timeout         time.Duration
 		maxReplayBytes  int64
 		jsonOut         bool
@@ -141,6 +155,7 @@ func commandSuggest(args []string) int {
 	fs.StringVar(&model, "model", "", "model for the suggestion; must match the capture")
 	fs.StringVar(&profile, "profile", "", "profile for the suggestion; must match the capture")
 	fs.StringVar(&reasoningEffort, "reasoning-effort", "", "accepted for compatibility; a non-empty value makes the run a no-op")
+	fs.StringVar(&goal, "goal", "", "goal prompt; also report goal_met and goal_reason")
 	fs.DurationVar(&timeout, "timeout", defaultTimeout, "whole-request deadline")
 	fs.Int64Var(&maxReplayBytes, "max-replay-bytes", defaultReplayBytes, "replay stream bound")
 	fs.BoolVar(&jsonOut, "json", false, "emit one JSON document")
@@ -169,6 +184,11 @@ func commandSuggest(args []string) int {
 		fmt.Fprintln(os.Stderr, "-max-replay-bytes must be positive")
 		return 2
 	}
+	normalizedGoal, err := suggest.NormalizeGoal(goal)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
 
 	signalCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -183,6 +203,7 @@ func commandSuggest(args []string) int {
 		Profile:         profile,
 		ReasoningEffort: reasoningEffort,
 		MaxReplayBytes:  maxReplayBytes,
+		Goal:            normalizedGoal,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cake-suggest:", err)
@@ -221,6 +242,16 @@ func commandSuggest(args []string) int {
 			return 1
 		}
 		return 0
+	}
+	if result.GoalMet != nil && *result.GoalMet {
+		if _, err := fmt.Fprintln(os.Stdout, "goal met:", result.GoalReason); err != nil {
+			fmt.Fprintln(os.Stderr, "cake-suggest: write result:", err)
+			return 1
+		}
+		return 0
+	}
+	if result.GoalMet != nil && result.GoalReason != "" && result.GoalReason != result.Reason {
+		fmt.Fprintln(os.Stderr, "cake-suggest: goal not met:", result.GoalReason)
 	}
 	if result.Reason != "" {
 		fmt.Fprintln(os.Stderr, "cake-suggest:", result.Reason)

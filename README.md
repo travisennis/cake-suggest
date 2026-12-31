@@ -4,6 +4,7 @@ An external prompt suggester for [Cake](https://github.com/travisennis/cake)
 sessions, used by cake-repl to offer the next prompt as ghost text after a
 completed turn. It reads session metadata through Cake's read-only replay
 stream and normally reuses the exact provider request captured after that turn.
+With `-goal`, the same call also reports whether a user-supplied goal is met.
 If Cake rejects the capture because the session changed, it retries once with a
 read-only resume. It never writes to a session and never reads Cake session
 files.
@@ -24,6 +25,8 @@ brew install travisennis/tap/cake-suggest
   that rebuilds the request from the current session.
 - A suggestion is untrusted model output. cake-repl bounds it and never
   executes it as a command.
+- With `-goal`, the same single model call also returns `goal_met` and a bounded
+  `goal_reason`; there is no second prompt or extra model call.
 
 ## Install
 
@@ -72,6 +75,9 @@ cake-suggest suggest -h
 # Show timings, token usage, and a no-op reason.
 cake-suggest suggest -json -verbose -- <session-id>
 
+# Evaluate a goal in the same suggestion call.
+cake-suggest suggest -json -goal "Make the tests pass." -- <session-id>
+
 # Point at another Cake build or data root.
 cake-suggest suggest -json -cake-bin /path/to/cake \
   -data-dir /path/to/cake-data -- <session-id>
@@ -83,11 +89,12 @@ cake-repl invokes exactly:
 
 ```sh
 cake-suggest suggest -json [-cake-bin <path>] [-model <name>] [-profile <name>]
-  [-reasoning-effort <effort>] -- <session-id>
+  [-reasoning-effort <effort>] [-goal <text>] -- <session-id>
 ```
 
 The session argument follows `--` so it is never parsed as a flag. Every
-optional empty value is omitted. The session id is a lowercase UUID.
+optional empty value is omitted. The session id is a lowercase UUID. The goal
+prompt is trimmed, must be at most 4 KiB, and is treated as omitted when empty.
 
 Exit `0` with one JSON object on stdout:
 
@@ -99,15 +106,36 @@ Exit `0` with one JSON object on stdout:
 {"suggested":false,"reason":"capture_unavailable: no request capture for session ...","session_id":"01234567-89ab-4cde-8f01-23456789abcd"}
 ```
 
-`suggested:false` is a deliberate no-op, not a failure. It covers both the
-model deciding there is no next step and the local preflight deciding the
-capture cannot be reused. The `reason` field names which. Unknown fields are
-ignored by cake-repl. A failure exits nonzero, writes a diagnostic to stderr,
-and writes nothing to stdout. The suggestion is normalized to one line and at
-most 300 characters before it is returned.
+With `-goal`, the same document also carries `goal_met` (boolean) and
+`goal_reason` (string):
 
-Without `-json`, the suggestion is printed to stdout; a no-op reason goes to
-stderr. Exit `2` means invalid usage.
+```json
+{"suggested":true,"suggestion":"Run the parser test.","session_id":"01234567-89ab-4cde-8f01-23456789abcd","goal_met":false,"goal_reason":"The parser test has not been rerun."}
+```
+
+```json
+{"suggested":false,"session_id":"01234567-89ab-4cde-8f01-23456789abcd","goal_met":true,"goal_reason":"The parser test passed after the latest edit."}
+```
+
+`goal_met` is required whenever `-goal` is supplied. The model must base it on
+concrete session evidence and must not assume an unrun check passed. When
+`goal_met` is true, `suggested` must be false. A conflicting document, a missing
+goal field, malformed JSON, or an empty `goal_reason` is an output failure.
+`goal_met:false` with `suggested:false` is a valid stalled result. A local
+capture preflight no-op exits `0` with `suggested:false`, `goal_met:false`, and
+the same bounded reason in `goal_reason`. Without `-goal`, behavior and output
+are unchanged.
+
+`suggested:false` is a deliberate stop, not a failure. It covers no next step,
+a met goal, or the local preflight deciding the capture cannot be reused. The
+`reason` field names which. Unknown fields are ignored by cake-repl. A failure
+exits nonzero, writes a diagnostic to stderr, and writes nothing to stdout. The
+suggestion and `goal_reason` are normalized to one line and at most 300
+characters before they are returned.
+
+Without `-json`, the suggestion is printed to stdout; `goal met: <reason>` is
+printed to stdout for a met goal; no-op and stalled-goal details go to stderr.
+Exit `2` means invalid usage.
 
 ### No-op reasons
 
@@ -131,6 +159,7 @@ The run is a no-op without a model call when:
 | `-model <name>` | Model entry for the suggestion. Empty uses the capture's model configuration; a different name is a no-op. |
 | `-profile <name>` | Profile for the suggestion. Empty requires the capture to have no profile; otherwise it must match. |
 | `-reasoning-effort <effort>` | Accepted for caller compatibility. A non-empty value makes the run a no-op. |
+| `-goal <text>` | Optional goal prompt, at most 4 KiB. The same model call adds `goal_met` and `goal_reason` to the JSON document. Empty or whitespace-only is treated as omitted. |
 | `-timeout <duration>` | Whole-request deadline, including replay and model calls. Default `50s`. cake-repl allows `60s`. |
 | `-max-replay-bytes <n>` | Replay stream bound. Default `67108864` (64 MiB). |
 | `-json` | Emit one JSON document. |
@@ -154,6 +183,11 @@ The run is a no-op without a model call when:
 - Model suggestion quality is not evaluated here. The project proves the
   contract, subprocess behavior, and document shape, not that suggestions are
   useful for every session.
+- Goal completion is model-judged from the session transcript and tool
+  results; it is not a deterministic verifier. The tool instructs the model to
+  require concrete evidence and never assume an unrun check passed, but a
+  caller must still treat `goal_met` as model output and enforce its own turn
+  and cancellation limits.
 - The suggestion is not editable in place. cake-repl accepts it with `Ctrl+S`
   or discards it when the user types; editing one word means accepting it first
   or typing a new prompt.
