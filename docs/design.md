@@ -143,9 +143,19 @@ is recovered.
 
 ## Validate the document
 
-The model must return one JSON object with `suggested` required and optional
-`suggestion` and `reason` strings. A missing `suggested`, malformed JSON, or an
-empty suggestion when `suggested` is true is a failure.
+The model must return one JSON object. `suggested` is normally a boolean; a
+`"true"`/`"false"` string is also accepted. When `suggested` is absent, a
+non-empty `suggestion` means true and a non-empty `reason` means false. A
+document with none of the three fields, malformed JSON, an unrecognized
+`suggested` value, or an empty suggestion when `suggested` is true is a
+failure.
+
+The output schema advertises this tolerance: it accepts a missing `suggested`
+through `anyOf`, allows a string `suggested`, leaves additional fields open,
+and carries no `maxLength` because the tool bounds the text itself. The
+appended instructions still ask for the boolean `suggested`, a single JSON
+object, no code fences, no tool calls, and include one suggestion and one no-op
+example.
 
 With `-goal`, the object also requires `goal_met` and `goal_reason`. The model
 is told to set `goal_met` only from concrete transcript or tool-result evidence
@@ -174,6 +184,33 @@ stdout; exit 2 is invalid usage. Without `-json`, a suggestion goes to stdout,
 `goal met: <reason>` goes to stdout for a met goal, and no-op or stalled-goal
 details go to stderr.
 
+## Observability
+
+Every run appends one or more content-free lines to the diagnostic log. The
+path is `-log`, then `$CAKE_SUGGEST_LOG`, then
+`<cache>/cake-suggest.log` (`~/.cache/cake/cake-suggest.log` by default, or
+`<data-root>/cake-suggest.log` when a data root is configured). `-log -`
+disables it. The parent directory is created owner-only, the file is opened
+append-only with mode `0o600`, and an existing file at or above 1 MiB is
+rotated to `cake-suggest.log.1` when the next process opens it.
+
+Each line begins with an RFC 3339 timestamp and `suggestion:` key/value
+fields. Outcome lines carry `session`, `mode`, `outcome` (`suggestion`, `noop`,
+or `none`), `replay_ms`, `model_ms`, the four token counters, and a bounded
+`class` and `reason` for a no-op. A failure line adds `stage` (`setup`,
+`replay`, `reuse`, or `resume`), `class`, and a bounded `error`. A stale
+capture is logged as an `outcome=recovery class=capture_stale` line before the
+resume outcome. Error classes name the common causes directly:
+`schema_unsatisfied`, `tool_call`, `no_final_message`, `timeout`, `canceled`,
+`context_pressure`, `replay`, `model_document`, `cake_output`,
+`capture_*`, and `cake_failure`.
+
+The log never records the captured request body, the suggestion text, or the
+conversation. A bounded error diagnostic may include Cake's validation or
+provider message, which is the same diagnostic reported on stderr. The log is
+best-effort: failing to open it never changes the suggestion result or stdout
+contract.
+
 ## Security and failure behavior
 
 - The replay stream is the only session source. `cake-suggest` never opens a
@@ -187,8 +224,9 @@ details go to stderr.
   conversation copy.
 - The temporary schema directory and file are owner-only and removed after the
   call.
-- `-verbose` and the debug contract report counts, timings, token usage, mode,
-  and a bounded reason, never conversation content.
+- `-verbose` and the diagnostic log report counts, timings, token usage, mode,
+  and a bounded reason or error diagnostic, never conversation content, the
+  captured body, or a successful suggestion.
 - Subprocess output caps cancel the child promptly, cleanup waits are bounded,
   and failure diagnostics are truncated. Replay, recovery, schema, and output
   failures are nonzero exits with bounded stderr. cake-repl surfaces at most

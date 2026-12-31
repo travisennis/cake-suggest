@@ -81,6 +81,9 @@ cake-suggest suggest -json -goal "Make the tests pass." -- <session-id>
 # Point at another Cake build or data root.
 cake-suggest suggest -json -cake-bin /path/to/cake \
   -data-dir /path/to/cake-data -- <session-id>
+
+# Write diagnostics to a specific log file (- disables the log).
+cake-suggest suggest -json -log /tmp/cake-suggest.log -- <session-id>
 ```
 
 ## Contract
@@ -137,6 +140,12 @@ Without `-json`, the suggestion is printed to stdout; `goal met: <reason>` is
 printed to stdout for a met goal; no-op and stalled-goal details go to stderr.
 Exit `2` means invalid usage.
 
+The model-facing schema is lenient: a missing `suggested` field is inferred
+from a non-empty `suggestion` (true) or `reason` (false), `suggested` may be a
+`"true"`/`"false"` string, and overlong text is truncated rather than
+rejected. The emitted document always contains the boolean `suggested` and
+bounded strings.
+
 ### No-op reasons
 
 The run is a no-op without a model call when:
@@ -150,6 +159,26 @@ The run is a no-op without a model call when:
 | profile mismatch | `-profile` differs from the capture, including empty versus non-empty. |
 | reasoning effort | `-reasoning-effort` is non-empty; a reused request cannot be reshaped. |
 
+## Diagnostics
+
+Every `suggest` run appends content-free diagnostic lines to
+`~/.cache/cake/cake-suggest.log` by default, or to
+`<data-root>/cake-suggest.log` when `-data-dir` or `$CAKE_DATA_DIR` selects a
+data root. `-log <path>` or `$CAKE_SUGGEST_LOG` redirects it; `-log -`
+disables it. The file is owner-only and rotates to `cake-suggest.log.1` at
+1 MiB.
+
+Each line starts with a timestamp and carries `key=value` fields: session id,
+mode, outcome (`suggestion`, `noop`, `recovery`, or `error`), error or no-op
+class, timings, token usage, and a bounded reason or error diagnostic. A
+stale-capture reuse logs a `recovery` line before the recovery outcome. The log
+never contains the captured body or a successful suggestion. For example:
+
+```sh
+tail -n 20 ~/.cache/cake/cake-suggest.log
+rg 'outcome=error' ~/.cache/cake/cake-suggest.log
+```
+
 ## Flags
 
 | Flag | Meaning |
@@ -162,6 +191,7 @@ The run is a no-op without a model call when:
 | `-goal <text>` | Optional goal prompt, at most 4 KiB. The same model call adds `goal_met` and `goal_reason` to the JSON document. Empty or whitespace-only is treated as omitted. |
 | `-timeout <duration>` | Whole-request deadline, including replay and model calls. Default `50s`. cake-repl allows `60s`. |
 | `-max-replay-bytes <n>` | Replay stream bound. Default `67108864` (64 MiB). |
+| `-log <path>` | Append content-free diagnostics. Default `$CAKE_SUGGEST_LOG`, then `<cache>/cake-suggest.log` (`~/.cache/cake/cake-suggest.log`, or `<data-root>/cake-suggest.log` when a data root is configured). `-` disables it. |
 | `-json` | Emit one JSON document. |
 | `-verbose` | Print content-free timings, mode, token usage (including cached tokens), and a no-op reason to stderr. |
 

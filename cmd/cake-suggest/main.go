@@ -16,10 +16,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/travisennis/cake-suggest/internal/cakecli"
+	"github.com/travisennis/cake-suggest/internal/logfile"
 	"github.com/travisennis/cake-suggest/internal/suggest"
 	"github.com/travisennis/cake-suggest/internal/version"
 )
@@ -67,6 +69,27 @@ func displayArg(arg string) string {
 	return string(runes[:maxArgDisplay]) + "..."
 }
 
+// resolveLogPath selects the diagnostic log: the -log flag, then
+// CAKE_SUGGEST_LOG, then <cache>/cake-suggest.log.
+func resolveLogPath(flagValue, dataDir string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	if env := os.Getenv("CAKE_SUGGEST_LOG"); env != "" {
+		return env
+	}
+	dataDirConfigured := dataDir != "" || os.Getenv("CAKE_DATA_DIR") != ""
+	resolvedDataDir, err := cakecli.ResolveDataDir(dataDir)
+	if err != nil {
+		return ""
+	}
+	cacheDir, err := cakecli.ResolveCacheDir(resolvedDataDir, dataDirConfigured)
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(cacheDir, "cake-suggest.log")
+}
+
 func usage() {
 	fmt.Fprintf(os.Stderr, `cake-suggest - propose the next user prompt for a Cake session
 
@@ -102,6 +125,9 @@ Flags:
   -goal <text>                 goal prompt (4 KiB max); also report goal_met and goal_reason
   -timeout <duration>          whole-request deadline (default %s)
   -max-replay-bytes <n>        replay stream bound (default %d)
+  -log <path>                  append content-free diagnostics to this file
+                               (default: $CAKE_SUGGEST_LOG or
+                               <cache>/cake-suggest.log; - disables)
   -json                        emit one JSON document
   -verbose                     print content-free timings and usage (including cached tokens) on stderr
 
@@ -147,6 +173,7 @@ func commandSuggest(args []string) int {
 		goal            string
 		timeout         time.Duration
 		maxReplayBytes  int64
+		logPath         string
 		jsonOut         bool
 		verbose         bool
 	)
@@ -158,6 +185,7 @@ func commandSuggest(args []string) int {
 	fs.StringVar(&goal, "goal", "", "goal prompt; also report goal_met and goal_reason")
 	fs.DurationVar(&timeout, "timeout", defaultTimeout, "whole-request deadline")
 	fs.Int64Var(&maxReplayBytes, "max-replay-bytes", defaultReplayBytes, "replay stream bound")
+	fs.StringVar(&logPath, "log", "", "append content-free diagnostics to this file; - disables")
 	fs.BoolVar(&jsonOut, "json", false, "emit one JSON document")
 	fs.BoolVar(&verbose, "verbose", false, "print timings and usage on stderr")
 	if err := fs.Parse(args); err != nil {
@@ -195,7 +223,15 @@ func commandSuggest(args []string) int {
 	ctx, cancel := context.WithTimeout(signalCtx, timeout)
 	defer cancel()
 
-	result, err := suggest.Run(ctx, suggest.Options{
+	logFile, logErr := logfile.Open(resolveLogPath(logPath, dataDir), logfile.MaxBytes)
+	if logErr != nil && verbose {
+		fmt.Fprintf(os.Stderr, "cake-suggest: cannot open log: %v\n", logErr)
+	}
+	if logFile != nil {
+		defer func() { _ = logFile.Close() }()
+	}
+
+	options := suggest.Options{
 		CakeBin:         cakeBin,
 		DataDir:         dataDir,
 		SessionID:       sessionID,
@@ -204,7 +240,11 @@ func commandSuggest(args []string) int {
 		ReasoningEffort: reasoningEffort,
 		MaxReplayBytes:  maxReplayBytes,
 		Goal:            normalizedGoal,
-	})
+	}
+	if logFile != nil {
+		options.DebugLog = logFile
+	}
+	result, err := suggest.Run(ctx, options)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "cake-suggest:", err)
 		return 1

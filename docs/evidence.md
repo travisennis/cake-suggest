@@ -6,6 +6,20 @@ a fake Cake process and require no real Cake binary or model call.
 
 ## Verification record
 
+- 2026-12-31 diagnostic log and lenient model-document verification:
+  `just ci` and `just test-race` pass. New `internal/logfile` tests cover
+  owner-only creation and 1 MiB rotation; `suggest` tests cover missing
+  `suggested` inferred from `suggestion`/`reason`, string boolean tolerance,
+  empty-document rejection, stale-recovery logging, error classes, and bounded
+  errors; CLI tests cover the default `<data-dir>/cake-suggest.log`, `-log`
+  override, `-log -` disable, replay-failure logging, and that a successful
+  suggestion's text never enters the log. A real-session smoke run of the
+  working-tree binary on a session with no capture exited 0 with one no-op
+  JSON document, `mode=none` on stderr, and a log line carrying
+  `outcome=noop class=capture_unavailable`. The real Cake binary loaded the new
+  output schema with `cake --output-format json --output-schema <temp>
+  --resume <uuid> --reuse-last-request -` and reached `request capture
+  unavailable`, confirming the schema compiles before any model call.
 - 2026-12-30 goal mode verification: `just ci` (format check, vet, pinned
   lint, tests, vulnerability check, build, and revision check) and
   `go test -race ./...` pass after adding the optional `-goal` prompt and the

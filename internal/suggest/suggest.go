@@ -36,6 +36,7 @@ const (
 	maxReasonChars     = 300
 	maxGoalReasonChars = 300
 	maxGoalBytes       = 4 << 10
+	maxLogErrorChars   = 500
 )
 
 // Context paths that can produce a suggestion.
@@ -128,13 +129,19 @@ func noOpDocument(options Options, reason string) Document {
 // recovery, and model-call failures are errors.
 func Run(ctx context.Context, options Options) (Result, error) {
 	if options.SessionID == "" {
-		return Result{}, fmt.Errorf("no session id supplied")
+		err := fmt.Errorf("no session id supplied")
+		logFailure(options, "setup", err, Result{})
+		return Result{}, err
 	}
 	if !cakecli.ValidSessionID(options.SessionID) {
-		return Result{}, fmt.Errorf("invalid session id %q", options.SessionID)
+		err := fmt.Errorf("invalid session id %q", options.SessionID)
+		logFailure(options, "setup", err, Result{})
+		return Result{}, err
 	}
 	if options.MaxReplayBytes < 0 {
-		return Result{}, fmt.Errorf("max replay bytes must not be negative")
+		err := fmt.Errorf("max replay bytes must not be negative")
+		logFailure(options, "setup", err, Result{})
+		return Result{}, err
 	}
 	goal, err := NormalizeGoal(options.Goal)
 	if err != nil {
@@ -144,15 +151,18 @@ func Run(ctx context.Context, options Options) (Result, error) {
 
 	binary, err := cakecli.ResolveBinary(options.CakeBin)
 	if err != nil {
+		logFailure(options, "setup", err, Result{})
 		return Result{}, err
 	}
 	dataDirConfigured := options.DataDir != "" || os.Getenv("CAKE_DATA_DIR") != ""
 	dataDir, err := cakecli.ResolveDataDir(options.DataDir)
 	if err != nil {
+		logFailure(options, "setup", err, Result{})
 		return Result{}, err
 	}
 	cacheDir, err := cakecli.ResolveCacheDir(dataDir, dataDirConfigured)
 	if err != nil {
+		logFailure(options, "setup", err, Result{})
 		return Result{}, err
 	}
 	// Pass CAKE_DATA_DIR to the child only when the caller configured a data
@@ -172,10 +182,12 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		MaxBytes:  options.MaxReplayBytes,
 	})
 	if err != nil {
+		logFailure(options, "replay", err, Result{ReplayElapsed: time.Since(replayStart)})
 		return Result{}, err
 	}
 	session, err := replay.Parse(stream, options.SessionID)
 	if err != nil {
+		logFailure(options, "replay", err, Result{ReplayElapsed: time.Since(replayStart)})
 		return Result{}, err
 	}
 	result := Result{ReplayElapsed: time.Since(replayStart)}
@@ -194,9 +206,17 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	if err != nil {
 		var stale *cakecli.CaptureStaleError
 		if !errors.As(err, &stale) {
+			logFailure(options, "reuse", err, result)
 			return Result{}, err
 		}
-		return resumeSuggestion(ctx, options, binary, childDataDir, plan, result)
+		logRecovery(options, result, stale)
+		resumed, err := resumeSuggestion(ctx, options, binary, childDataDir, plan, result)
+		if err != nil {
+			result.ModelElapsed = resumed.ModelElapsed
+			logFailure(options, "resume", err, result)
+			return Result{}, err
+		}
+		return resumed, nil
 	}
 	result.Document = doc
 	result.Usage = usage
@@ -355,11 +375,11 @@ func resumeSuggestion(
 	})
 	result.ModelElapsed = time.Since(modelStart)
 	if err != nil {
-		return Result{}, fmt.Errorf("stale capture recovery failed: %w", err)
+		return result, fmt.Errorf("stale capture recovery failed: %w", err)
 	}
 	doc, err := documentFromWithGoal(raw, options.SessionID, options.Goal)
 	if err != nil {
-		return Result{}, err
+		return result, err
 	}
 	result.Document = doc
 	result.Usage = usage
@@ -383,15 +403,15 @@ func documentFromWithGoal(raw, sessionID, goal string) (Document, error) {
 	return goalDocument(doc, sessionID)
 }
 
-func suggestionDocument(doc modelDocument, sessionID string) (Document, error) {
-	if !*doc.Suggested {
+func suggestionDocument(doc modelDecision, sessionID string) (Document, error) {
+	if !doc.suggested {
 		return Document{
 			Suggested: false,
 			SessionID: sessionID,
-			Reason:    noOpReason(doc.Reason),
+			Reason:    noOpReason(doc.reason),
 		}, nil
 	}
-	text, ok := NormalizeSuggestion(doc.Suggestion)
+	text, ok := NormalizeSuggestion(doc.suggestion)
 	if !ok {
 		return Document{}, fmt.Errorf("model returned suggested=true with an empty suggestion")
 	}
@@ -402,21 +422,21 @@ func suggestionDocument(doc modelDocument, sessionID string) (Document, error) {
 	}, nil
 }
 
-func goalDocument(doc modelDocument, sessionID string) (Document, error) {
-	if doc.GoalMet == nil {
+func goalDocument(doc modelDecision, sessionID string) (Document, error) {
+	if doc.goalMet == nil {
 		return Document{}, fmt.Errorf("goal document has no goal_met field")
 	}
-	if *doc.GoalMet && *doc.Suggested {
+	if *doc.goalMet && doc.suggested {
 		return Document{}, fmt.Errorf("model returned goal_met=true with suggested=true")
 	}
-	goalReason := oneLine(doc.GoalReason, maxGoalReasonChars)
+	goalReason := oneLine(doc.goalReason, maxGoalReasonChars)
 	if goalReason == "" {
 		return Document{}, fmt.Errorf("goal document has no goal_reason field")
 	}
-	if *doc.GoalMet {
+	if *doc.goalMet {
 		return Document{
 			Suggested:  false,
-			GoalMet:    doc.GoalMet,
+			GoalMet:    doc.goalMet,
 			GoalReason: goalReason,
 			SessionID:  sessionID,
 		}, nil
@@ -425,28 +445,79 @@ func goalDocument(doc modelDocument, sessionID string) (Document, error) {
 	if err != nil {
 		return Document{}, err
 	}
-	result.GoalMet = doc.GoalMet
+	result.GoalMet = doc.goalMet
 	result.GoalReason = goalReason
 	return result, nil
 }
 
-type modelDocument struct {
-	Suggested  *bool  `json:"suggested"`
-	Suggestion string `json:"suggestion"`
-	Reason     string `json:"reason"`
-	GoalMet    *bool  `json:"goal_met"`
-	GoalReason string `json:"goal_reason"`
+type modelDecision struct {
+	suggested  bool
+	suggestion string
+	reason     string
+	goalMet    *bool
+	goalReason string
 }
 
-func parseModelDocument(raw string) (modelDocument, error) {
+type modelDocument struct {
+	Suggested  json.RawMessage `json:"suggested"`
+	Suggestion string          `json:"suggestion"`
+	Reason     string          `json:"reason"`
+	GoalMet    *bool           `json:"goal_met"`
+	GoalReason string          `json:"goal_reason"`
+}
+
+func parseModelDocument(raw string) (modelDecision, error) {
 	var doc modelDocument
 	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &doc); err != nil {
-		return modelDocument{}, fmt.Errorf("decode suggestion document: %w", err)
+		return modelDecision{}, fmt.Errorf("decode suggestion document: %w", err)
 	}
-	if doc.Suggested == nil {
-		return modelDocument{}, fmt.Errorf("suggestion document has no suggested field")
+	suggested, present, err := parseSuggestedField(doc.Suggested)
+	if err != nil {
+		return modelDecision{}, fmt.Errorf("decode suggestion document: %w", err)
 	}
-	return doc, nil
+	if !present {
+		switch {
+		case strings.TrimSpace(doc.Suggestion) != "":
+			suggested = true
+		case strings.TrimSpace(doc.Reason) != "":
+			suggested = false
+		default:
+			return modelDecision{}, fmt.Errorf(
+				"suggestion document has no suggested, suggestion, or reason field",
+			)
+		}
+	}
+	return modelDecision{
+		suggested:  suggested,
+		suggestion: doc.Suggestion,
+		reason:     doc.Reason,
+		goalMet:    doc.GoalMet,
+		goalReason: doc.GoalReason,
+	}, nil
+}
+
+func parseSuggestedField(raw json.RawMessage) (value, present bool, err error) {
+	text := strings.TrimSpace(string(raw))
+	if text == "" || text == "null" {
+		return false, false, nil
+	}
+	switch text {
+	case "true":
+		return true, true, nil
+	case "false":
+		return false, true, nil
+	}
+	var asString string
+	if err := json.Unmarshal(raw, &asString); err != nil {
+		return false, true, fmt.Errorf("suggested field is not a boolean")
+	}
+	switch strings.ToLower(strings.TrimSpace(asString)) {
+	case "true", "yes", "1":
+		return true, true, nil
+	case "false", "no", "0":
+		return false, true, nil
+	}
+	return false, true, fmt.Errorf("suggested field %q is not a boolean", oneLine(asString, 80))
 }
 
 func noOpReason(reason string) string {
@@ -728,28 +799,142 @@ func logResult(options Options, result Result) {
 	if options.DebugLog == nil {
 		return
 	}
-	format := "suggestion: session=%s mode=%s suggested=%t replay_ms=%d model_ms=%d tokens_in=%d tokens_out=%d cached_tokens=%d cache_write_tokens=%d"
-	args := []any{
+	outcome := "none"
+	if result.Suggested {
+		outcome = "suggestion"
+	} else if result.Reason != "" {
+		outcome = "noop"
+	}
+	line := fmt.Sprintf(
+		"suggestion: session=%s mode=%s outcome=%s replay_ms=%d model_ms=%d tokens_in=%d tokens_out=%d cached_tokens=%d cache_write_tokens=%d",
 		options.SessionID,
 		result.Mode,
-		result.Suggested,
+		outcome,
 		result.ReplayElapsed.Milliseconds(),
 		result.ModelElapsed.Milliseconds(),
 		result.Usage.InputTokens,
 		result.Usage.OutputTokens,
 		result.Usage.InputTokensDetails.CachedTokens,
 		result.Usage.InputTokensDetails.CacheWriteTokens,
-	}
+	)
 	if result.Reason != "" {
-		format += " reason=%q"
-		args = append(args, result.Reason)
+		line += fmt.Sprintf(" class=%s reason=%q", noOpClass(result.Reason), result.Reason)
 	}
 	if result.GoalMet != nil {
-		format += " goal_met=%t"
-		args = append(args, *result.GoalMet)
+		line += fmt.Sprintf(" goal_met=%t", *result.GoalMet)
 	}
-	format += "\n"
-	_, _ = fmt.Fprintf(options.DebugLog, format, args...)
+	logLine(options, line)
+}
+
+func logFailure(options Options, stage string, err error, result Result) {
+	if options.DebugLog == nil {
+		return
+	}
+	mode := result.Mode
+	if mode == "" {
+		switch stage {
+		case "reuse", "resume":
+			mode = stage
+		default:
+			mode = ModeNone
+		}
+	}
+	logLine(options, fmt.Sprintf(
+		"suggestion: session=%s stage=%s outcome=error class=%s mode=%s replay_ms=%d model_ms=%d tokens_in=%d tokens_out=%d cached_tokens=%d cache_write_tokens=%d error=%q",
+		options.SessionID,
+		stage,
+		classifyError(err),
+		mode,
+		result.ReplayElapsed.Milliseconds(),
+		result.ModelElapsed.Milliseconds(),
+		result.Usage.InputTokens,
+		result.Usage.OutputTokens,
+		result.Usage.InputTokensDetails.CachedTokens,
+		result.Usage.InputTokensDetails.CacheWriteTokens,
+		oneLine(err.Error(), maxLogErrorChars),
+	))
+}
+
+func logRecovery(options Options, result Result, stale *cakecli.CaptureStaleError) {
+	if options.DebugLog == nil {
+		return
+	}
+	logLine(options, fmt.Sprintf(
+		"suggestion: session=%s stage=reuse outcome=recovery class=capture_stale mode=reuse replay_ms=%d model_ms=%d error=%q",
+		options.SessionID,
+		result.ReplayElapsed.Milliseconds(),
+		result.ModelElapsed.Milliseconds(),
+		oneLine(stale.Error(), maxLogErrorChars),
+	))
+}
+
+func logLine(options Options, line string) {
+	if options.DebugLog == nil {
+		return
+	}
+	_, _ = fmt.Fprintf(options.DebugLog, "%s %s\n", time.Now().Format(time.RFC3339), line)
+}
+
+func classifyError(err error) string {
+	if err == nil {
+		return "none"
+	}
+	var capture *captureFailure
+	if errors.As(err, &capture) {
+		return string(capture.kind)
+	}
+	var stale *cakecli.CaptureStaleError
+	if errors.As(err, &stale) {
+		return "capture_stale"
+	}
+	text := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(text, "timed out") || strings.Contains(text, "deadline exceeded"):
+		return "timeout"
+	case strings.Contains(text, "canceled"):
+		return "canceled"
+	case strings.Contains(text, "did not conform to the output schema"):
+		return "schema_unsatisfied"
+	case strings.Contains(text, "returned a tool call"):
+		return "tool_call"
+	case strings.Contains(text, "no final assistant message"):
+		return "no_final_message"
+	case strings.Contains(text, "context window") ||
+		strings.Contains(text, "context limit") ||
+		strings.Contains(text, "context-length"):
+		return "context_pressure"
+	case strings.Contains(text, "request capture stale"):
+		return "capture_stale"
+	case strings.Contains(text, "request capture incompatible"):
+		return "capture_incompatible"
+	case strings.Contains(text, "request capture unavailable"):
+		return "capture_unavailable"
+	case strings.Contains(text, "cake replay"):
+		return "replay"
+	case strings.Contains(text, "suggestion document") ||
+		strings.Contains(text, "empty suggestion"):
+		return "model_document"
+	case strings.Contains(text, "invalid completion json") ||
+		strings.Contains(text, "returned an empty result"):
+		return "cake_output"
+	default:
+		return "cake_failure"
+	}
+}
+
+func noOpClass(reason string) string {
+	switch {
+	case strings.HasPrefix(reason, "capture_unavailable"):
+		return "capture_unavailable"
+	case strings.HasPrefix(reason, "capture_stale"):
+		return "capture_stale"
+	case strings.HasPrefix(reason, "capture_incompatible"):
+		return "capture_incompatible"
+	case strings.Contains(reason, "cannot be applied"):
+		return "reasoning_effort"
+	default:
+		return "noop"
+	}
 }
 
 // suggestionRules is the prompt guidance shared by the appended instruction.
@@ -762,6 +947,10 @@ const suggestionRules = `- Write as the user, not as the assistant. Use a direct
 - Keep the suggestion on one line. Use no markdown, labels, surrounding quotes, or explanation.
 - Do not suggest a slash command.
 - Do not include session_id in the JSON document. Return only the fields defined by the output schema; cake-suggest adds the session id to its own output.
+- Always include the boolean "suggested" field. Return exactly one JSON object whose first character is "{" and last character is "}", with no Markdown code fences, commentary, or tool calls.
+- Never emit a tool call, even though tool definitions appear in the conversation; reply with plain assistant text only.
+- A suggestion looks like {"suggested":true,"suggestion":"Run the focused tests for the new branch."}
+- A no-op looks like {"suggested":false,"reason":"No clear next step."}
 - If the session gives no defensible next step, set suggested to false and give a short reason.`
 
 const goalRules = `- Report goal_met for every response, including when suggested is true.
@@ -815,12 +1004,16 @@ Rules:
 const outputSchemaJSON = `{
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "required": ["suggested"],
   "properties": {
-    "suggested": {"type": "boolean"},
-    "suggestion": {"type": "string", "maxLength": 300},
-    "reason": {"type": "string", "maxLength": 300}
-  }
+    "suggested": {"type": ["boolean", "string"]},
+    "suggestion": {"type": "string"},
+    "reason": {"type": "string"}
+  },
+  "anyOf": [
+    {"required": ["suggested"]},
+    {"required": ["suggestion"]},
+    {"required": ["reason"]}
+  ]
 }`
 
 const goalOutputSchemaJSON = `{

@@ -100,7 +100,12 @@ func TestParseModelDocument(t *testing.T) {
 		{name: "suggested", raw: `{"suggested":true,"suggestion":"Add a test."}`},
 		{name: "ignores session id", raw: `{"suggested":true,"suggestion":"Add a test.","session_id":"model-supplied"}`},
 		{name: "no-op", raw: `{"suggested":false,"reason":"nothing to do"}`},
-		{name: "missing field", raw: `{"suggestion":"Add a test."}`, wantErr: true},
+		{name: "missing suggested infers suggestion", raw: `{"suggestion":"Add a test."}`},
+		{name: "missing suggested infers reason", raw: `{"reason":"nothing to do"}`},
+		{name: "string suggested true", raw: `{"suggested":"true","suggestion":"Add a test."}`},
+		{name: "string suggested false", raw: `{"suggested":"false","reason":"nothing to do"}`},
+		{name: "invalid suggested string", raw: `{"suggested":"maybe","suggestion":"Add a test."}`, wantErr: true},
+		{name: "empty object", raw: `{}`, wantErr: true},
 		{name: "invalid json", raw: `not json`, wantErr: true},
 	}
 	for _, test := range tests {
@@ -128,9 +133,12 @@ func TestBuildReuseInstructionsCarriesTheSchema(t *testing.T) {
 	for _, want := range []string{
 		"untrusted",
 		"do not call any tool",
+		"never emit a tool call",
 		"one line",
 		"slash command",
 		"do not include session_id",
+		`{"suggested":true,"suggestion":`,
+		`{"suggested":false,"reason":`,
 		"$schema",
 		"END OF SUGGESTION REQUEST",
 	} {
@@ -145,9 +153,12 @@ func TestBuildResumeInstructionsCarriesTheRules(t *testing.T) {
 	for _, want := range []string{
 		"untrusted",
 		"do not call any tool",
+		"never emit a tool call",
 		"one line",
 		"slash command",
 		"do not include session_id",
+		`{"suggested":true,"suggestion":`,
+		`{"suggested":false,"reason":`,
 		"output schema",
 		"END OF SUGGESTION REQUEST",
 	} {
@@ -588,13 +599,28 @@ func TestDocumentFrom(t *testing.T) {
 			wantErr: "decode suggestion document",
 		},
 		{
-			name:    "rejects missing suggested",
-			raw:     `{"suggestion":"x"}`,
-			wantErr: "no suggested field",
+			name: "infers suggested from suggestion",
+			raw:  `{"suggestion":"Add a test."}`,
+			want: Document{Suggested: true, Suggestion: "Add a test.", SessionID: testSessionID},
+		},
+		{
+			name: "infers no-op from reason",
+			raw:  `{"reason":"The work is complete."}`,
+			want: Document{Suggested: false, SessionID: testSessionID, Reason: "The work is complete."},
+		},
+		{
+			name: "accepts string suggested",
+			raw:  `{"suggested":"true","suggestion":"Add a test."}`,
+			want: Document{Suggested: true, Suggestion: "Add a test.", SessionID: testSessionID},
+		},
+		{
+			name:    "rejects empty document",
+			raw:     `{}`,
+			wantErr: "no suggested, suggestion, or reason",
 		},
 		{
 			name:    "rejects non-boolean suggested",
-			raw:     `{"suggested":"yes"}`,
+			raw:     `{"suggested":"maybe","suggestion":"Add a test."}`,
 			wantErr: "decode suggestion document",
 		},
 	}
@@ -696,6 +722,9 @@ esac
 	if !strings.Contains(log.String(), "mode=resume") {
 		t.Errorf("debug log does not report resume mode: %s", log.String())
 	}
+	if !strings.Contains(log.String(), "outcome=recovery class=capture_stale") {
+		t.Errorf("debug log does not report the stale recovery: %s", log.String())
+	}
 }
 
 func writeRecoveryScript(t *testing.T) string {
@@ -751,14 +780,24 @@ func TestRunStaleRecoveryFailureIsFinal(t *testing.T) {
 	t.Setenv("FAKE_RESUME_EXIT", "1")
 	t.Setenv("FAKE_RESUME_STDERR", "resume provider down")
 
+	var log bytes.Buffer
 	_, err := Run(context.Background(), Options{
 		CakeBin:   script,
 		DataDir:   cacheDir,
 		SessionID: testSessionID,
+		DebugLog:  &log,
 	})
 	if err == nil || !strings.Contains(err.Error(), "stale capture recovery failed") ||
 		!strings.Contains(err.Error(), "resume provider down") {
 		t.Fatalf("Run error = %v, want the final recovery failure", err)
+	}
+	for _, want := range []string{
+		"outcome=recovery class=capture_stale",
+		"stage=resume outcome=error",
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("debug log does not contain %q: %s", want, log.String())
+		}
 	}
 	calls := readCallLines(t, os.Getenv("FAKE_CALLS"))
 	if len(calls) != 3 {
@@ -875,6 +914,72 @@ func TestLogResultReportsGoalMetWithoutGoalText(t *testing.T) {
 	}
 }
 
+func TestLogFailureRecordsClassAndBoundsError(t *testing.T) {
+	var log bytes.Buffer
+	err := errors.New("request reuse failed: Error: Final response did not conform to the output schema after 1 attempt(s): \"suggested\" is a required property")
+	logFailure(Options{SessionID: testSessionID, DebugLog: &log}, "reuse", err, Result{})
+	line := log.String()
+	for _, want := range []string{
+		"stage=reuse",
+		"outcome=error",
+		"class=schema_unsatisfied",
+		"mode=reuse",
+		`error="request reuse failed`,
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("failure line does not contain %q: %s", want, line)
+		}
+	}
+
+	log.Reset()
+	long := errors.New(strings.Repeat("x", 4*maxLogErrorChars))
+	logFailure(Options{SessionID: testSessionID, DebugLog: &log}, "replay", long, Result{})
+	if got := log.Len(); got > maxLogErrorChars+256 {
+		t.Fatalf("failure line length = %d, want the error bounded", got)
+	}
+}
+
+func TestLogRecoveryRecordsTheStaleTransition(t *testing.T) {
+	var log bytes.Buffer
+	logRecovery(Options{SessionID: testSessionID, DebugLog: &log}, Result{}, &cakecli.CaptureStaleError{
+		Detail: "request reuse failed: Error: request capture stale for session " + testSessionID,
+	})
+	line := log.String()
+	for _, want := range []string{
+		"stage=reuse",
+		"outcome=recovery",
+		"class=capture_stale",
+		"mode=reuse",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("recovery line does not contain %q: %s", want, line)
+		}
+	}
+}
+
+func TestClassifyError(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "schema", err: errors.New("Error: Final response did not conform to the output schema after 1 attempt(s): bad"), want: "schema_unsatisfied"},
+		{name: "tool call", err: errors.New("Reused request returned a tool call; refusing to execute it."), want: "tool_call"},
+		{name: "no final", err: errors.New("Reused request returned no final assistant message"), want: "no_final_message"},
+		{name: "timeout", err: errors.New("request reuse timed out: context deadline exceeded"), want: "timeout"},
+		{name: "context", err: errors.New("provider context limit reached"), want: "context_pressure"},
+		{name: "model document", err: errors.New("suggestion document has no suggested field"), want: "model_document"},
+		{name: "other", err: errors.New("request reuse failed: HTTP 500"), want: "cake_failure"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := classifyError(test.err); got != test.want {
+				t.Fatalf("classifyError(%q) = %q, want %q", test.err, got, test.want)
+			}
+		})
+	}
+}
+
 func TestOutputSchemaIsValidJSON(t *testing.T) {
 	var schema map[string]any
 	if err := json.Unmarshal([]byte(outputSchema()), &schema); err != nil {
@@ -885,20 +990,37 @@ func TestOutputSchemaIsValidJSON(t *testing.T) {
 	}
 }
 
-func TestOutputSchemaMatchesNormalizationBounds(t *testing.T) {
+func TestOutputSchemaToleratesMissingSuggestedAndLongText(t *testing.T) {
 	var schema struct {
+		Required   []string `json:"required"`
 		Properties map[string]struct {
-			MaxLength int `json:"maxLength"`
+			MaxLength *int `json:"maxLength"`
 		} `json:"properties"`
+		AnyOf []struct {
+			Required []string `json:"required"`
+		} `json:"anyOf"`
 	}
 	if err := json.Unmarshal([]byte(outputSchema()), &schema); err != nil {
 		t.Fatal(err)
 	}
-	if got := schema.Properties["suggestion"].MaxLength; got != maxSuggestionChars {
-		t.Fatalf("suggestion maxLength = %d, want %d", got, maxSuggestionChars)
+	if len(schema.Required) != 0 {
+		t.Fatalf("schema top-level required = %v, want none", schema.Required)
 	}
-	if got := schema.Properties["reason"].MaxLength; got != maxReasonChars {
-		t.Fatalf("reason maxLength = %d, want %d", got, maxReasonChars)
+	for _, field := range []string{"suggested", "suggestion", "reason"} {
+		if schema.Properties[field].MaxLength != nil {
+			t.Fatalf("%s maxLength = %d, want no length cap", field, *schema.Properties[field].MaxLength)
+		}
+	}
+	got := map[string]bool{}
+	for _, alternative := range schema.AnyOf {
+		for _, field := range alternative.Required {
+			got[field] = true
+		}
+	}
+	for _, field := range []string{"suggested", "suggestion", "reason"} {
+		if !got[field] {
+			t.Fatalf("schema anyOf does not accept %q: %s", field, outputSchema())
+		}
 	}
 }
 

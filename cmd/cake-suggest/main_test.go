@@ -809,7 +809,7 @@ func TestSuggestRejectsInvalidModelDocument(t *testing.T) {
 	temp := t.TempDir()
 	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
 	writeCapture(t, temp, nil)
-	documentEnv(t, map[string]any{"suggestion": "Add a test."})
+	documentEnv(t, map[string]any{})
 
 	code, stdout, stderr := captureOutput(t, func() int {
 		return runCLI([]string{"suggest", "-json", "-cake-bin", fake, "-data-dir", temp, "--", testID})
@@ -820,18 +820,41 @@ func TestSuggestRejectsInvalidModelDocument(t *testing.T) {
 	if stdout != "" {
 		t.Fatalf("failure wrote stdout: %q", stdout)
 	}
-	if !strings.Contains(stderr, "suggested field") {
-		t.Fatalf("stderr = %s, want a missing suggested diagnostic", stderr)
+	if !strings.Contains(stderr, "no suggested, suggestion, or reason") {
+		t.Fatalf("stderr = %s, want a missing-field diagnostic", stderr)
+	}
+}
+
+func TestSuggestInfersSuggestionWithoutSuggestedField(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	documentEnv(t, map[string]any{"suggestion": "Add a test."})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{"suggest", "-json", "-cake-bin", fake, "-data-dir", temp, "--", testID})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	var doc suggest.Document
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatalf("invalid result JSON: %v\n%s", err, stdout)
+	}
+	if !doc.Suggested || doc.Suggestion != "Add a test." {
+		t.Fatalf("unexpected document: %+v", doc)
 	}
 }
 
 func TestSuggestRejectsReplayFailure(t *testing.T) {
 	fake := writeFakeCake(t)
+	temp := t.TempDir()
 	t.Setenv("FAKE_REPLAY_EXIT", "1")
 	t.Setenv("FAKE_REPLAY_STDERR", "session not found")
 
 	code, stdout, stderr := captureOutput(t, func() int {
-		return runCLI([]string{"suggest", "-json", "-cake-bin", fake, "--", testID})
+		return runCLI([]string{"suggest", "-json", "-cake-bin", fake, "-data-dir", temp, "--", testID})
 	})
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1; stdout: %s; stderr: %s", code, stdout, stderr)
@@ -841,6 +864,113 @@ func TestSuggestRejectsReplayFailure(t *testing.T) {
 	}
 	if !strings.Contains(stderr, "cake replay failed") || !strings.Contains(stderr, "session not found") {
 		t.Fatalf("stderr = %s", stderr)
+	}
+	log := readFile(t, filepath.Join(temp, "cake-suggest.log"))
+	for _, want := range []string{"stage=replay", "outcome=error", "class=replay", "session not found"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log does not contain %q: %s", want, log)
+		}
+	}
+}
+
+func TestSuggestWritesADiagnosticLogByDefault(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	documentEnv(t, map[string]any{
+		"suggested":  true,
+		"suggestion": "secret suggestion text",
+	})
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{"suggest", "-json", "-cake-bin", fake, "-data-dir", temp, "--", testID})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	var doc suggest.Document
+	if err := json.Unmarshal([]byte(stdout), &doc); err != nil {
+		t.Fatal(err)
+	}
+	if !doc.Suggested || doc.Suggestion != "secret suggestion text" {
+		t.Fatalf("unexpected document: %+v", doc)
+	}
+	line := readFile(t, filepath.Join(temp, "cake-suggest.log"))
+	for _, want := range []string{
+		"session=" + testID,
+		"mode=reuse",
+		"outcome=suggestion",
+		"tokens_in=123",
+		"tokens_out=45",
+	} {
+		if !strings.Contains(line, want) {
+			t.Errorf("log does not contain %q: %s", want, line)
+		}
+	}
+	if strings.Contains(line, "secret suggestion text") {
+		t.Fatalf("log leaked suggestion content: %s", line)
+	}
+}
+
+func TestSuggestLogFlagOverridesDefaultAndDisables(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	explicit := filepath.Join(t.TempDir(), "suggest.log")
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	documentEnv(t, map[string]any{"suggested": true, "suggestion": "Add a test."})
+
+	code, _, stderr := captureOutput(t, func() int {
+		return runCLI([]string{"suggest", "-json", "-cake-bin", fake, "-data-dir", temp, "-log", explicit, "--", testID})
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d, stderr: %s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(temp, "cake-suggest.log")); !os.IsNotExist(err) {
+		t.Fatalf("default log exists despite -log: %v", err)
+	}
+	if log := readFile(t, explicit); !strings.Contains(log, "outcome=suggestion") {
+		t.Fatalf("explicit log missing the outcome: %s", log)
+	}
+
+	disabledDir := t.TempDir()
+	writeCapture(t, disabledDir, nil)
+	code, _, stderr = captureOutput(t, func() int {
+		return runCLI([]string{"suggest", "-json", "-cake-bin", fake, "-data-dir", disabledDir, "-log", "-", "--", testID})
+	})
+	if code != 0 {
+		t.Fatalf("disabled log exit code = %d, stderr: %s", code, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(disabledDir, "cake-suggest.log")); !os.IsNotExist(err) {
+		t.Fatalf("disabled log was created: %v", err)
+	}
+}
+
+func TestResolveLogPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CAKE_DATA_DIR", "")
+	t.Setenv("CAKE_SUGGEST_LOG", "")
+	if got := resolveLogPath("explicit.log", ""); got != "explicit.log" {
+		t.Fatalf("flag path = %q, want explicit.log", got)
+	}
+	t.Setenv("CAKE_SUGGEST_LOG", "env.log")
+	if got := resolveLogPath("", ""); got != "env.log" {
+		t.Fatalf("env path = %q, want env.log", got)
+	}
+	t.Setenv("CAKE_SUGGEST_LOG", "")
+	want := filepath.Join(home, ".cache", "cake", "cake-suggest.log")
+	if got := resolveLogPath("", ""); got != want {
+		t.Fatalf("default path = %q, want %q", got, want)
+	}
+	dataDir := filepath.Join(t.TempDir(), "data")
+	want = filepath.Join(dataDir, "cake-suggest.log")
+	if got := resolveLogPath("", dataDir); got != want {
+		t.Fatalf("data-dir path = %q, want %q", got, want)
+	}
+	if got := resolveLogPath("-", ""); got != "-" {
+		t.Fatalf("disabled path = %q, want -", got)
 	}
 }
 
