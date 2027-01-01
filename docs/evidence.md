@@ -6,6 +6,21 @@ a fake Cake process and require no real Cake binary or model call.
 
 ## Verification record
 
+- 2027-01-01 production log observation: the installed `5ff83ae` binary's
+  `~/.cache/cake/cake-suggest.log` held 29 `suggestion:` lines: 26 suggestions,
+  1 no-op, and 2 failures. The failure for session
+  `a3dd71dc-95f3-460c-991d-6fc7de31182b` logged `stage=reuse outcome=error
+  class=schema_unsatisfied mode=reuse replay_ms=25 model_ms=3660
+  tokens_in=20924 tokens_out=161 cached_tokens=11008 cache_write_tokens=0`
+  with error `request reuse failed: Error: Final response did not conform to
+  the output schema after 1 attempt(s): the response is not a single valid
+  JSON document: expected value at line 1 column 1`. The token counters came
+  from Cake's error document, so single-attempt usage is visible; the earlier
+  `no_final_message` failure was logged by the pre-fix binary with zero
+  counters. Both failures were terminal in Cake's reuse path (no schema
+  correction turn; a `Completed` response is not eligible for the semantic
+  continuation), and the sessions involved had produced earlier successful
+  suggestions. No cake-suggest code changed.
 - 2026-12-31 failed-completion usage verification: `just ci` and
   `just test-race` pass. Fake-Cake tests cover parsing usage from Cake's
   `--output-format json` error document on a nonzero exit, zero usage for an

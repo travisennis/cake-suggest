@@ -118,6 +118,14 @@ profile before sending. A changed session length produces exit 3 with
 `request capture stale for session ...`; a changed provider identity or model
 entry is a normal failure.
 
+Cake validates a reused final message once: a message that is not a single JSON
+document or does not satisfy the schema returns `attempts: 1` and reuse sends
+no schema-correction turn, where a live Cake turn allows up to two. A reused
+response with no assistant text gets one semantic continuation only when
+Cake's termination verdict allows it; a normal `stop` does not. Both are
+terminal `cake-suggest` failures (`schema_unsatisfied`, `no_final_message`),
+not retried.
+
 ## One stale-capture recovery
 
 Only an otherwise-ready capture that Cake rejects with the stale-length
