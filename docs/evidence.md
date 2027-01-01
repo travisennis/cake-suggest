@@ -17,10 +17,21 @@ a fake Cake process and require no real Cake binary or model call.
   JSON document: expected value at line 1 column 1`. The token counters came
   from Cake's error document, so single-attempt usage is visible; the earlier
   `no_final_message` failure was logged by the pre-fix binary with zero
-  counters. Both failures were terminal in Cake's reuse path (no schema
-  correction turn; a `Completed` response is not eligible for the semantic
-  continuation), and the sessions involved had produced earlier successful
+  counters. At that observation the installed Cake build validated a reused
+  final message once with no schema-correction turn (see the follow-up entry
+  below), and the sessions involved had produced earlier successful
   suggestions. No cake-suggest code changed.
+- 2027-01-01 Cake reuse schema-correction follow-up: Cake `8a94546`
+  (`fix(agent): correct one invalid reused output before failing`, pushed to
+  `master`) adds one bounded schema-correction follow-up to the reuse path. A
+  reused final message that is not a single JSON document or does not satisfy
+  the schema now gets the rejected message and Cake's corrective instruction
+  appended to the request body and resent; a second failure reports
+  `attempts: 2` with accumulated usage from both responses, and Cake's JSON
+  error document keeps carrying the combined counters for `cake-suggest`'s
+  log. A `Completed` response with no assistant text is still not eligible for
+  the semantic continuation, so `no_final_message` remains terminal and
+  unretried. This is a `cake-suggest` docs-only update; `just ci` passes.
 - 2026-12-31 failed-completion usage verification: `just ci` and
   `just test-race` pass. Fake-Cake tests cover parsing usage from Cake's
   `--output-format json` error document on a nonzero exit, zero usage for an
