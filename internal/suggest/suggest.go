@@ -203,6 +203,7 @@ func Run(ctx context.Context, options Options) (Result, error) {
 	modelStart := time.Now()
 	doc, usage, err := reuseSuggestion(ctx, options, binary, childDataDir, plan)
 	result.ModelElapsed = time.Since(modelStart)
+	result.Usage = usage
 	if err != nil {
 		var stale *cakecli.CaptureStaleError
 		if !errors.As(err, &stale) {
@@ -212,14 +213,12 @@ func Run(ctx context.Context, options Options) (Result, error) {
 		logRecovery(options, result, stale)
 		resumed, err := resumeSuggestion(ctx, options, binary, childDataDir, plan, result)
 		if err != nil {
-			result.ModelElapsed = resumed.ModelElapsed
-			logFailure(options, "resume", err, result)
+			logFailure(options, "resume", err, resumed)
 			return Result{}, err
 		}
 		return resumed, nil
 	}
 	result.Document = doc
-	result.Usage = usage
 	result.Mode = ModeReuse
 	logResult(options, result)
 	return result, nil
@@ -374,6 +373,7 @@ func resumeSuggestion(
 		Instructions:     resumeInstructionsForGoal(options.Goal),
 	})
 	result.ModelElapsed = time.Since(modelStart)
+	result.Usage = usage
 	if err != nil {
 		return result, fmt.Errorf("stale capture recovery failed: %w", err)
 	}
@@ -382,7 +382,6 @@ func resumeSuggestion(
 		return result, err
 	}
 	result.Document = doc
-	result.Usage = usage
 	result.Mode = ModeResume
 	logResult(options, result)
 	return result, nil

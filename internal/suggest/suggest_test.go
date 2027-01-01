@@ -750,14 +750,16 @@ case " $* " in
     ;;
   *" --reuse-last-request "*)
     cat >/dev/null
-    printf '%s\n' "$FAKE_REUSE_STDERR" >&2
+    if [ -n "${FAKE_REUSE_COMPLETION:-}" ]; then
+      printf '%s\n' "$FAKE_REUSE_COMPLETION"
+    fi
+    printf '%s\n' "${FAKE_REUSE_STDERR:-}" >&2
     exit "$FAKE_REUSE_EXIT"
     ;;
   *" --read-only "*)
     cat >/dev/null
     if [ -n "${FAKE_RESUME_COMPLETION:-}" ]; then
       printf '%s\n' "$FAKE_RESUME_COMPLETION"
-      exit 0
     fi
     printf '%s\n' "$FAKE_RESUME_STDERR" >&2
     exit "$FAKE_RESUME_EXIT"
@@ -776,6 +778,7 @@ esac
 	t.Setenv("FAKE_TASK_ID", testTaskID)
 	t.Setenv("FAKE_WORKING_DIR", t.TempDir())
 	t.Setenv("FAKE_RESUME_COMPLETION", "")
+	t.Setenv("FAKE_REUSE_COMPLETION", "")
 	t.Setenv("FAKE_RESUME_STDERR", "")
 	t.Setenv("FAKE_RESUME_EXIT", "2")
 	return script
@@ -815,6 +818,104 @@ func TestRunStaleRecoveryFailureIsFinal(t *testing.T) {
 	}
 	if !strings.Contains(calls[2], " --read-only ") || !strings.Contains(calls[2], " --tool-choice none ") {
 		t.Fatalf("third call is not the read-only recovery: %s", calls[2])
+	}
+}
+
+func TestRunLogsUsageWhenReuseFails(t *testing.T) {
+	script := writeRecoveryScript(t)
+	cacheDir := t.TempDir()
+	writeTestCapture(t, cacheDir, nil)
+	t.Setenv("FAKE_REUSE_EXIT", "1")
+	t.Setenv("FAKE_REUSE_STDERR", "Error: Reused request returned no final assistant message")
+	t.Setenv("FAKE_REUSE_COMPLETION", `{"result":null,"error":"Reused request returned no final assistant message","usage":{"input_tokens":58568,"input_tokens_details":{"cached_tokens":58368,"cache_write_tokens":0},"output_tokens":120,"total_tokens":58688}}`)
+
+	var log bytes.Buffer
+	_, err := Run(context.Background(), Options{
+		CakeBin:   script,
+		DataDir:   cacheDir,
+		SessionID: testSessionID,
+		DebugLog:  &log,
+	})
+	if err == nil || !strings.Contains(err.Error(), "no final assistant message") {
+		t.Fatalf("Run error = %v, want the reuse failure", err)
+	}
+	for _, want := range []string{
+		"stage=reuse",
+		"outcome=error",
+		"class=no_final_message",
+		"mode=reuse",
+		"tokens_in=58568",
+		"tokens_out=120",
+		"cached_tokens=58368",
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("debug log does not contain %q: %s", want, log.String())
+		}
+	}
+}
+
+func TestRunLogsUsageWhenResumeFails(t *testing.T) {
+	script := writeRecoveryScript(t)
+	cacheDir := t.TempDir()
+	writeTestCapture(t, cacheDir, nil)
+	t.Setenv("FAKE_REUSE_EXIT", "3")
+	t.Setenv("FAKE_REUSE_STDERR", "Error: request capture stale for session "+testSessionID+": session file is 200 bytes but the capture was written at 100 bytes")
+	t.Setenv("FAKE_RESUME_EXIT", "1")
+	t.Setenv("FAKE_RESUME_STDERR", "Error: Final response did not conform to the output schema after 2 attempt(s): bad")
+	t.Setenv("FAKE_RESUME_COMPLETION", `{"result":null,"error":"Final response did not conform to the output schema after 2 attempt(s): bad","usage":{"input_tokens":60000,"input_tokens_details":{"cached_tokens":59000,"cache_write_tokens":0},"output_tokens":200,"total_tokens":60200}}`)
+
+	var log bytes.Buffer
+	_, err := Run(context.Background(), Options{
+		CakeBin:   script,
+		DataDir:   cacheDir,
+		SessionID: testSessionID,
+		DebugLog:  &log,
+	})
+	if err == nil || !strings.Contains(err.Error(), "stale capture recovery failed") {
+		t.Fatalf("Run error = %v, want the recovery failure", err)
+	}
+	for _, want := range []string{
+		"stage=resume",
+		"outcome=error",
+		"class=schema_unsatisfied",
+		"mode=resume",
+		"tokens_in=60000",
+		"tokens_out=200",
+		"cached_tokens=59000",
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("debug log does not contain %q: %s", want, log.String())
+		}
+	}
+}
+
+func TestRunLogsUsageWhenTheModelDocumentFails(t *testing.T) {
+	script := writeRecoveryScript(t)
+	cacheDir := t.TempDir()
+	writeTestCapture(t, cacheDir, nil)
+	t.Setenv("FAKE_REUSE_EXIT", "0")
+	t.Setenv("FAKE_REUSE_COMPLETION", `{"result":"{\"suggested\":true}","usage":{"input_tokens":58568,"output_tokens":21}}`)
+
+	var log bytes.Buffer
+	result, err := Run(context.Background(), Options{
+		CakeBin:   script,
+		DataDir:   cacheDir,
+		SessionID: testSessionID,
+		DebugLog:  &log,
+	})
+	if err == nil || !strings.Contains(err.Error(), "empty suggestion") {
+		t.Fatalf("Run result = %+v, error = %v, want the empty suggestion failure", result, err)
+	}
+	for _, want := range []string{
+		"stage=reuse",
+		"outcome=error",
+		"class=model_document",
+		"tokens_in=58568",
+		"tokens_out=21",
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("debug log does not contain %q: %s", want, log.String())
+		}
 	}
 }
 

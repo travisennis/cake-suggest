@@ -97,16 +97,17 @@ func fakeCompletion(args []string, envPrefix string) int {
 	if path := env("DATA_DIR_FILE"); path != "" {
 		writeFile(path, os.Getenv("CAKE_DATA_DIR"))
 	}
+	if completion := env("COMPLETION"); completion != "" {
+		fmt.Print(completion)
+	} else if env("EXIT") == "" {
+		return emitCompletion(os.Getenv("FAKE_SUGGEST_DOCUMENT"))
+	}
 	if raw := env("EXIT"); raw != "" {
 		code, _ := strconv.Atoi(raw)
 		fmt.Fprint(os.Stderr, env("STDERR"))
 		return code
 	}
-	if completion := env("COMPLETION"); completion != "" {
-		fmt.Print(completion)
-		return 0
-	}
-	return emitCompletion(os.Getenv("FAKE_SUGGEST_DOCUMENT"))
+	return 0
 }
 
 func emitCompletion(result string) int {
@@ -771,6 +772,42 @@ func TestSuggestReuseFailureExitsNonzero(t *testing.T) {
 	}
 	if _, err := os.Stat(reuseArgs); err != nil {
 		t.Fatalf("reuse was not attempted: %v", err)
+	}
+}
+
+func TestSuggestReuseFailureLogsUsageFromCakeDocument(t *testing.T) {
+	fake := writeFakeCake(t)
+	temp := t.TempDir()
+	t.Setenv("FAKE_REPLAY_FILE", writeReplay(t, replayFixture(t.TempDir())))
+	writeCapture(t, temp, nil)
+	t.Setenv("FAKE_REUSE_EXIT", "1")
+	t.Setenv("FAKE_REUSE_STDERR", "Error: Reused request returned no final assistant message")
+	t.Setenv("FAKE_REUSE_COMPLETION", `{"result":null,"error":"Reused request returned no final assistant message","usage":{"input_tokens":58568,"input_tokens_details":{"cached_tokens":58368,"cache_write_tokens":0},"output_tokens":120,"total_tokens":58688}}`)
+
+	code, stdout, stderr := captureOutput(t, func() int {
+		return runCLI([]string{"suggest", "-json", "-cake-bin", fake, "-data-dir", temp, "--", testID})
+	})
+	if code != 1 {
+		t.Fatalf("exit code = %d, want 1; stderr: %s", code, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("failure wrote stdout: %q", stdout)
+	}
+	if !strings.Contains(stderr, "no final assistant message") {
+		t.Fatalf("stderr = %s", stderr)
+	}
+	log := readFile(t, filepath.Join(temp, "cake-suggest.log"))
+	for _, want := range []string{
+		"stage=reuse",
+		"outcome=error",
+		"class=no_final_message",
+		"tokens_in=58568",
+		"tokens_out=120",
+		"cached_tokens=58368",
+	} {
+		if !strings.Contains(log, want) {
+			t.Errorf("log does not contain %q: %s", want, log)
+		}
 	}
 }
 

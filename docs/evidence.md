@@ -6,6 +6,15 @@ a fake Cake process and require no real Cake binary or model call.
 
 ## Verification record
 
+- 2026-12-31 failed-completion usage verification: `just ci` and
+  `just test-race` pass. Fake-Cake tests cover parsing usage from Cake's
+  `--output-format json` error document on a nonzero exit, zero usage for an
+  input rejection with no document and for undecodable output, and the
+  `suggest` log lines for a failed reuse (`stage=reuse`,
+  `class=no_final_message`, token counters), a failed stale recovery
+  (`stage=resume`, `class=schema_unsatisfied`, token counters), and a rejected
+  model document (`class=model_document`, token counters). No real model call
+  was made.
 - 2026-12-31 diagnostic log and lenient model-document verification:
   `just ci` and `just test-race` pass. New `internal/logfile` tests cover
   owner-only creation and 1 MiB rotation; `suggest` tests cover missing

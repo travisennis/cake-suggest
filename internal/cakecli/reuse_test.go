@@ -108,7 +108,7 @@ func TestReuseReportsACakeFailure(t *testing.T) {
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	_, _, err := Reuse(context.Background(), ReuseOptions{
+	_, usage, err := Reuse(context.Background(), ReuseOptions{
 		Binary:       script,
 		SessionID:    "01234567-89ab-4cde-8f01-23456789abcd",
 		OutputSchema: `{"type":"object"}`,
@@ -116,6 +116,55 @@ func TestReuseReportsACakeFailure(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "request reuse failed: capture stale") {
 		t.Fatalf("err = %v", err)
+	}
+	if usage != (Usage{}) {
+		t.Fatalf("usage = %+v, want zero without a completion document", usage)
+	}
+}
+
+func TestReuseReturnsUsageFromAFailedCompletionDocument(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-cake")
+	body := `#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"result":null,"error":"Reused request returned no final assistant message","usage":{"input_tokens":58568,"input_tokens_details":{"cached_tokens":58368,"cache_write_tokens":0},"output_tokens":120,"total_tokens":58688}}'
+printf 'Error: Reused request returned no final assistant message\n' >&2
+exit 1
+`
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, usage, err := Reuse(context.Background(), ReuseOptions{
+		Binary:       script,
+		SessionID:    "01234567-89ab-4cde-8f01-23456789abcd",
+		OutputSchema: `{"type":"object"}`,
+		Instructions: "instructions",
+	})
+	if err == nil || !strings.Contains(err.Error(), "no final assistant message") {
+		t.Fatalf("err = %v", err)
+	}
+	if usage.InputTokens != 58568 || usage.OutputTokens != 120 ||
+		usage.InputTokensDetails.CachedTokens != 58368 {
+		t.Fatalf("usage = %+v, want the failed document's usage", usage)
+	}
+}
+
+func TestReuseIgnoresUndecodableOutputOnFailure(t *testing.T) {
+	script := filepath.Join(t.TempDir(), "fake-cake")
+	body := "#!/bin/sh\nprintf 'not json'\nprintf 'provider down' >&2\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, usage, err := Reuse(context.Background(), ReuseOptions{
+		Binary:       script,
+		SessionID:    "01234567-89ab-4cde-8f01-23456789abcd",
+		OutputSchema: `{"type":"object"}`,
+		Instructions: "instructions",
+	})
+	if err == nil || !strings.Contains(err.Error(), "provider down") {
+		t.Fatalf("err = %v, want the stderr failure", err)
+	}
+	if usage != (Usage{}) {
+		t.Fatalf("usage = %+v, want zero for undecodable output", usage)
 	}
 }
 

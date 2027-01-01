@@ -198,9 +198,13 @@ Each line begins with an RFC 3339 timestamp and `suggestion:` key/value
 fields. Outcome lines carry `session`, `mode`, `outcome` (`suggestion`, `noop`,
 or `none`), `replay_ms`, `model_ms`, the four token counters, and a bounded
 `class` and `reason` for a no-op. A failure line adds `stage` (`setup`,
-`replay`, `reuse`, or `resume`), `class`, and a bounded `error`. A stale
-capture is logged as an `outcome=recovery class=capture_stale` line before the
-resume outcome. Error classes name the common causes directly:
+`replay`, `reuse`, or `resume`), `class`, and a bounded `error`. On `reuse` and
+`resume` failures the token counters come from Cake's `--output-format json`
+error document, which Cake writes with the accumulated usage before exiting
+nonzero; a replay or input rejection that produced no document leaves them
+zero, and an undecodable document leaves them zero without changing the
+error. A stale capture is logged as an `outcome=recovery class=capture_stale`
+line before the resume outcome. Error classes name the common causes directly:
 `schema_unsatisfied`, `tool_call`, `no_final_message`, `timeout`, `canceled`,
 `context_pressure`, `replay`, `model_document`, `cake_output`,
 `capture_*`, and `cake_failure`.

@@ -171,8 +171,13 @@ disables it. The file is owner-only and rotates to `cake-suggest.log.1` at
 Each line starts with a timestamp and carries `key=value` fields: session id,
 mode, outcome (`suggestion`, `noop`, `recovery`, or `error`), error or no-op
 class, timings, token usage, and a bounded reason or error diagnostic. A
-stale-capture reuse logs a `recovery` line before the recovery outcome. The log
-never contains the captured body or a successful suggestion. For example:
+stale-capture reuse logs a `recovery` line before the recovery outcome. A
+failed reuse or resume keeps the token counters from Cake's `--output-format
+json` completion document: Cake writes that one document with the error and
+accumulated usage before exiting nonzero. A failure before the model call (a
+replay or input rejection) produces no document, so its counters stay zero.
+The log never contains the captured body or a successful suggestion. For
+example:
 
 ```sh
 tail -n 20 ~/.cache/cake/cake-suggest.log

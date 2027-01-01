@@ -358,30 +358,27 @@ func runCompletion(
 	stdout *capBuffer,
 	stderr *tailBuffer,
 ) (string, Usage, error) {
-	var usage Usage
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
 	err := cmd.Run()
 	if stdout.overflow {
-		return "", usage, fmt.Errorf("%s exceeded %d bytes", label, maxCompletionBytes)
+		return "", Usage{}, fmt.Errorf("%s exceeded %d bytes", label, maxCompletionBytes)
 	}
 	if err != nil {
-		return "", usage, completionError(ctx, label, err, stderr.String(), stdout.String())
+		return "", completionUsage(stdout.Bytes()), completionError(
+			ctx, label, err, stderr.String(), stdout.String(),
+		)
 	}
 
 	var completion Completion
 	if err := json.Unmarshal(stdout.Bytes(), &completion); err != nil {
-		return "", usage, fmt.Errorf(
+		return "", Usage{}, fmt.Errorf(
 			"%s returned invalid completion JSON: %w: %s",
 			label, err, boundDiagnostic(stdout.String()),
 		)
 	}
-	if len(completion.Usage) > 0 {
-		// Usage is diagnostic: an unfamiliar shape must not fail a suggestion
-		// that otherwise succeeded.
-		_ = json.Unmarshal(completion.Usage, &usage)
-	}
+	usage := completionUsageValue(completion)
 	if completion.Error != nil && strings.TrimSpace(*completion.Error) != "" {
 		return "", usage, fmt.Errorf("%s failed: %s", label, boundDiagnostic(*completion.Error))
 	}
@@ -389,6 +386,28 @@ func runCompletion(
 		return "", usage, fmt.Errorf("%s returned an empty result", label)
 	}
 	return strings.TrimSpace(*completion.Result), usage, nil
+}
+
+// completionUsage extracts diagnostic token usage from a Cake completion
+// document. A failed --output-format json invocation writes its one JSON
+// document with the error and the usage accumulated so far before exiting
+// nonzero; an input rejection writes no document. Undecodable output leaves
+// the counters zero because usage is diagnostic and never replaces the error.
+func completionUsage(raw []byte) Usage {
+	var completion Completion
+	if err := json.Unmarshal(raw, &completion); err != nil {
+		return Usage{}
+	}
+	return completionUsageValue(completion)
+}
+
+func completionUsageValue(completion Completion) Usage {
+	var usage Usage
+	if len(completion.Usage) > 0 {
+		// Usage is diagnostic: an unfamiliar shape must not fail a run.
+		_ = json.Unmarshal(completion.Usage, &usage)
+	}
+	return usage
 }
 
 type completionFailure struct {
